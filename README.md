@@ -101,7 +101,7 @@ graph TD
 | Domain | Technology / Library | Description |
 | :--- | :--- | :--- |
 | **Frontend UI** | [Streamlit](https://streamlit.io/) | Interactive web user interface with debug panels |
-| **LLM Engine** | [Groq API](https://groq.com/) | `llama-3.3-70b-versatile` high-throughput inference |
+| **LLM Engine** | [Groq API](https://groq.com/) | `openai/gpt-oss-20b` inference |
 | **Embeddings** | [HuggingFace](https://huggingface.co/) | `sentence-transformers/all-MiniLM-L6-v2` |
 | **Reranker** | [Cross-Encoder](https://huggingface.co/cross-encoder) | `cross-encoder/ms-marco-MiniLM-L-6-v2` |
 | **Vector DB** | [FAISS](https://github.com/facebookresearch/faiss) | Dense similarity index (`faiss-cpu`) |
@@ -187,7 +187,7 @@ All core hyperparameters and model selections are centralized in [`config.py`](f
 | Parameter | Default Value | Description |
 | :--- | :--- | :--- |
 | `EMBEDDING_MODEL` | `"all-MiniLM-L6-v2"` | HuggingFace embedding model for vector search |
-| `GROQ_LLM_MODEL` | `"llama-3.3-70b-versatile"` | Groq LLM engine for generation & grading |
+| `GROQ_LLM_MODEL` | `"openai/gpt-oss-20b"` | Groq LLM engine for generation & grading |
 | `RERANKER_MODEL` | `"cross-encoder/ms-marco-MiniLM-L-6-v2"` | Cross-Encoder model for context reranking |
 | `CHUNK_SIZE` | `1000` | Character size per text chunk |
 | `CHUNK_OVERLAP` | `200` | Overlap character count between adjacent chunks |
