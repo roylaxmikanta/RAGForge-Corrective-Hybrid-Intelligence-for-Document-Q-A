@@ -1,0 +1,514 @@
+"use strict";
+
+/* ============================================================
+   RAGForge v2 frontend — chat starts on document upload.
+   Backend endpoints:
+     POST   /chats/{id}/documents            (multipart files)
+     DELETE /chats/{id}/documents/{doc_id}
+     DELETE /chats/{id}
+     POST   /chats/{id}/ask                  (SSE: status|token|result|done|error)
+     GET    /api/status
+   ============================================================ */
+
+const LS = { chats: "rf2_chats", current: "rf2_current", settings: "rf2_settings", theme: "rf2_theme" };
+const uid = () => "sess_" + Math.random().toString(36).slice(2) + Date.now().toString(36);
+const MEMORY_WINDOW = 5;
+
+let chats = load(LS.chats, []);
+let currentId = load(LS.current, null);
+let settings = load(LS.settings, { sidebarSide: "left", collapsed: false, sidebarWidth: 260 });
+let theme = load(LS.theme, "dark");
+let busy = false, editingId = null, menuChatId = null, pendingConfirm = null, searchActive = false;
+let currentAbort = null;
+
+function load(k, fb) { try { return JSON.parse(localStorage.getItem(k)) ?? fb; } catch { return fb; } }
+function save(k, v) { localStorage.setItem(k, JSON.stringify(v)); }
+function isBlank(c) { return c && !c.messages.length && !(c.documents || []).length; }
+function hasReadyDoc(c) { return !!(c && (c.documents || []).some((d) => d.status === "ready")); }
+
+function persist() {
+  save(LS.chats, chats.filter((c) => !isBlank(c)));
+  save(LS.current, currentId);
+  save(LS.settings, settings);
+}
+function newChatObj() {
+  const t = Date.now();
+  return { id: uid(), title: "New chat", createdAt: t, updatedAt: t, pinned: false,
+           documents: [], messages: [], status: "empty" };
+}
+
+chats = chats.map((c) => {
+  const created = c.createdAt || Date.now();
+  const lastMsg = (Array.isArray(c.messages) && c.messages.length)
+    ? (c.messages[c.messages.length - 1].ts || created) : created;
+  return {
+    id: c.id || uid(), title: c.title || "New chat", createdAt: created,
+    updatedAt: c.updatedAt || lastMsg || created,
+    pinned: !!c.pinned, documents: Array.isArray(c.documents) ? c.documents : [],
+    status: c.status || (c.documents && c.documents.length ? "ready" : "empty"),
+    messages: (Array.isArray(c.messages) ? c.messages : []).map((m) => Object.assign({ id: m.id || uid() }, m)),
+  };
+});
+function currentChat() { return chats.find((c) => c.id === currentId) || null; }
+
+(function ensureChat() {
+  if (!chats.some((c) => c.id === currentId)) {
+    if (chats.length) currentId = chats[0].id;
+    else { const c = newChatObj(); chats = [c]; currentId = c.id; }
+  }
+})();
+
+/* ---------------- DOM ---------------- */
+const $ = (id) => document.getElementById(id);
+const app = $("app"), main = $("main");
+const messagesEl = $("messages"), emptyState = $("emptyState"), emptyDrop = $("emptyDrop"), chatScroll = $("chatScroll");
+const chatForm = $("chatForm"), chatInput = $("chatInput"), sendBtn = $("sendBtn"), statusLine = $("statusLine");
+const chatListEl = $("chatList"), sbChats = $("sbChats"), fileInput = $("fileInput"), dropOverlay = $("dropOverlay");
+const kbChip = $("kbChip"), modelName = $("modelName"), modelChip = $("modelChip");
+const topbarTitle = $("topbarTitle"), tbChatName = $("tbChatName"), docChip = $("docChip"), docPopover = $("docPopover");
+const inspectorPanel = $("inspectorPanel"), inspectorBody = $("inspectorBody"), overlay = $("overlay");
+const searchRow = $("searchRow"), searchInput = $("searchInput"), searchLabel = $("searchLabel"), searchClear = $("searchClear");
+const ctxMenu = $("ctxMenu"), modal = $("modal"), sbResizer = $("sbResizer");
+
+/* ---------------- Markdown ---------------- */
+function escapeHtml(s) { return String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])); }
+function inlineMd(t) {
+  let s = escapeHtml(t);
+  s = s.replace(/`([^`]+)`/g, (_, c) => `<code>${c}</code>`);
+  s = s.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+  s = s.replace(/(^|[^*])\*([^*]+)\*/g, "$1<em>$2</em>");
+  s = s.replace(/\[([^\]]+)\]\((https?:[^)]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>');
+  return s;
+}
+function renderMarkdown(src) {
+  const lines = String(src || "").split("\n"); let html = "", i = 0, lt = null;
+  const close = () => { if (lt) { html += `</${lt}>`; lt = null; } };
+  while (i < lines.length) {
+    const line = lines[i];
+    if (/^```/.test(line)) { close(); const code = []; i++; while (i < lines.length && !/^```/.test(lines[i])) { code.push(lines[i]); i++; } i++; html += `<pre><code>${escapeHtml(code.join("\n"))}</code></pre>`; continue; }
+    const h = line.match(/^(#{1,3})\s+(.*)$/); if (h) { close(); html += `<h${h[1].length}>${inlineMd(h[2])}</h${h[1].length}>`; i++; continue; }
+    if (/^>\s?/.test(line)) { close(); html += `<blockquote>${inlineMd(line.replace(/^>\s?/, ""))}</blockquote>`; i++; continue; }
+    if (/^\s*[-*]\s+/.test(line)) { if (lt !== "ul") { close(); html += "<ul>"; lt = "ul"; } html += `<li>${inlineMd(line.replace(/^\s*[-*]\s+/, ""))}</li>`; i++; continue; }
+    if (/^\s*\d+\.\s+/.test(line)) { if (lt !== "ol") { close(); html += "<ol>"; lt = "ol"; } html += `<li>${inlineMd(line.replace(/^\s*\d+\.\s+/, ""))}</li>`; i++; continue; }
+    if (line.trim() === "") { close(); i++; continue; }
+    close(); html += `<p>${inlineMd(line)}</p>`; i++;
+  }
+  close(); return html;
+}
+function fmtSize(b) { if (b == null) return ""; const u = ["B", "KB", "MB", "GB"]; let n = b, k = 0; while (n >= 1024 && k < u.length - 1) { n /= 1024; k++; } return `${n.toFixed(n < 10 && k > 0 ? 1 : 0)} ${u[k]}`; }
+
+/* ---------------- Icons ---------------- */
+const ICONS = {
+  copy: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>',
+  check: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>',
+  speaker: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>',
+  up: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 10v12"/><path d="M15 5.88 14 10h5.83a2 2 0 0 1 1.92 2.56l-2.33 8A2 2 0 0 1 17.5 22H4a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2h2.76a2 2 0 0 0 1.79-1.11L12 2a3.13 3.13 0 0 1 3 3.88Z"/></svg>',
+  down: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 14V2"/><path d="M9 18.12 10 14H4.17a2 2 0 0 1-1.92-2.56l2.33-8A2 2 0 0 1 6.5 2H20a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-2.76a2 2 0 0 0-1.79 1.11L12 22a3.13 3.13 0 0 1-3-3.88Z"/></svg>',
+  regen: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/></svg>',
+};
+
+/* ---------------- Read aloud ---------------- */
+let speaking = { id: null, btn: null };
+function stripMd(t) { return String(t || "").replace(/```[\s\S]*?```/g, " code ").replace(/`([^`]+)`/g, "$1").replace(/!\[[^\]]*\]\([^)]+\)/g, "").replace(/\[([^\]]+)\]\([^)]+\)/g, "$1").replace(/[#>*_~]/g, "").replace(/\s+/g, " ").trim(); }
+function stopSpeech() { if ("speechSynthesis" in window) window.speechSynthesis.cancel(); if (speaking.btn) speaking.btn.classList.remove("active"); speaking = { id: null, btn: null }; }
+function toggleSpeech(m, btn) {
+  if (!("speechSynthesis" in window)) { btn.title = "Read aloud is not supported"; return; }
+  if (speaking.id === m.id) { stopSpeech(); return; }
+  stopSpeech();
+  const u = new SpeechSynthesisUtterance(stripMd(m.content)); u.rate = 1;
+  u.onend = () => { if (speaking.btn === btn) { btn.classList.remove("active"); speaking = { id: null, btn: null }; } };
+  u.onerror = () => { btn.classList.remove("active"); speaking = { id: null, btn: null }; };
+  speaking = { id: m.id, btn }; btn.classList.add("active"); window.speechSynthesis.speak(u);
+}
+
+/* ---------------- Sidebar resize ---------------- */
+const MIN_SB = 220, MAX_SB = 480, DEF_SB = 260;
+let sbDrag = null;
+function clampW(w) { return Math.min(MAX_SB, Math.max(MIN_SB, w)); }
+function initResizer() {
+  sbResizer.addEventListener("pointerdown", (e) => { if (window.innerWidth < 768) return; e.preventDefault(); sbDrag = { startX: e.clientX, startW: settings.sidebarWidth || DEF_SB }; sbResizer.classList.add("dragging"); document.body.classList.add("resizing"); try { sbResizer.setPointerCapture(e.pointerId); } catch {} });
+  sbResizer.addEventListener("pointermove", (e) => { if (!sbDrag) return; const dx = e.clientX - sbDrag.startX; const delta = settings.sidebarSide === "right" ? -dx : dx; settings.sidebarWidth = clampW(sbDrag.startW + delta); app.style.setProperty("--sb-width", settings.sidebarWidth + "px"); });
+  const end = (e) => { if (!sbDrag) return; sbDrag = null; sbResizer.classList.remove("dragging"); document.body.classList.remove("resizing"); try { sbResizer.releasePointerCapture(e.pointerId); } catch {} persist(); };
+  sbResizer.addEventListener("pointerup", end); sbResizer.addEventListener("pointercancel", end);
+  sbResizer.addEventListener("dblclick", () => { settings.sidebarWidth = DEF_SB; applyLayout(); persist(); });
+}
+
+/* ---------------- Inline search ---------------- */
+function activateSearch() { searchActive = true; searchRow.classList.add("active"); searchInput.classList.remove("hidden"); searchLabel.classList.add("hidden"); searchClear.classList.toggle("hidden", !searchInput.value.length); searchInput.focus(); }
+function deactivateSearch() { if (searchInput.value.trim()) return; searchActive = false; searchRow.classList.remove("active"); searchInput.classList.add("hidden"); searchLabel.classList.remove("hidden"); searchClear.classList.add("hidden"); }
+searchRow.addEventListener("click", (e) => { if (e.target.closest("#searchClear")) return; if (!searchActive) activateSearch(); });
+searchInput.addEventListener("input", () => { searchClear.classList.toggle("hidden", !searchInput.value.length); renderChats(); });
+searchClear.addEventListener("click", (e) => { e.stopPropagation(); searchInput.value = ""; searchClear.classList.add("hidden"); renderChats(); searchInput.focus(); });
+searchInput.addEventListener("keydown", (e) => { if (e.key === "Escape") { e.stopPropagation(); deactivateSearch(); } });
+document.addEventListener("click", (e) => { if (searchActive && !searchRow.contains(e.target)) deactivateSearch(); });
+
+/* ---------------- Chat list ---------------- */
+function chatMatches(c, f) { if (!f) return true; if (c.title.toLowerCase().includes(f)) return true; return c.messages.some((m) => (m.content || "").toLowerCase().includes(f)); }
+function renderChats() {
+  const f = searchInput.value.trim().toLowerCase();
+  const real = chats.filter((c) => !isBlank(c));
+  const pinned = real.filter((c) => c.pinned && chatMatches(c, f)).sort((a, b) => (b.updatedAt || b.createdAt) - (a.updatedAt || a.createdAt));
+  const others = real.filter((c) => !c.pinned && chatMatches(c, f)).sort((a, b) => (b.updatedAt || b.createdAt) - (a.updatedAt || a.createdAt));
+  let html = "";
+  if (pinned.length) html += `<div class="chat-group-label">Pinned</div>` + pinned.map(chatItemHtml).join("");
+  if (others.length) html += (pinned.length ? `<div class="chat-group-label">Chats</div>` : "") + others.map(chatItemHtml).join("");
+  if (!real.length) html = `<div class="chat-empty">No conversations yet</div>`;
+  else if (!pinned.length && !others.length) html = `<div class="chat-empty">No matches</div>`;
+  chatListEl.innerHTML = html;
+  chatListEl.querySelectorAll(".chat-item").forEach((el) => {
+    const id = el.dataset.id;
+    el.querySelector(".ci-title").addEventListener("click", () => selectChat(id));
+    el.querySelector(".ci-menu-btn").addEventListener("click", (e) => { e.stopPropagation(); openChatMenu(id, e.currentTarget); });
+  });
+  if (editingId) mountRenameInput(editingId);
+  renderTopbar();
+}
+function chatItemHtml(c) {
+  const n = (c.documents || []).filter((d) => d.status === "ready").length;
+  const badge = n > 0 ? `<span class="ci-badge" title="${escapeHtml((c.documents || []).map((d) => d.name).join(", "))}">📄 ${n}</span>` : "";
+  const active = c.id === currentId ? " active" : "";
+  const status = c.status === "indexing" ? " ⏳" : "";
+  return `<div class="chat-item${active}" data-id="${c.id}"><span class="ci-title">${escapeHtml(c.title)}${status}</span>${badge}<button class="ci-menu-btn" title="More">⋯</button></div>`;
+}
+function selectChat(id) { if (busy) abortStream(); stopSpeech(); currentId = id; persist(); renderChats(); renderMessages(); closeChatMenu(); }
+
+/* ---------------- New chat (blank, not saved until a doc arrives) ---------------- */
+function newChat() {
+  abortStream(); stopSpeech();
+  const blank = chats.find(isBlank);
+  if (blank) { currentId = blank.id; persist(); renderChats(); renderMessages(); scrollChatsTop(); chatInput.focus(); return; }
+  const c = newChatObj(); chats.unshift(c); currentId = c.id; persist(); renderChats(); renderMessages(); scrollChatsTop();
+}
+
+/* ---------------- Rename ---------------- */
+function mountRenameInput(id) {
+  const el = chatListEl.querySelector(`.chat-item[data-id="${id}"]`); if (!el) return;
+  const titleEl = el.querySelector(".ci-title"); const c = chats.find((x) => x.id === id);
+  const input = document.createElement("input"); input.className = "ci-title-input"; input.value = c.title; titleEl.replaceWith(input); input.focus(); input.select();
+  const commit = () => { c.title = input.value.trim() || "New chat"; editingId = null; persist(); renderChats(); };
+  input.addEventListener("click", (e) => e.stopPropagation());
+  input.addEventListener("keydown", (e) => { e.stopPropagation(); if (e.key === "Enter") { e.preventDefault(); commit(); } else if (e.key === "Escape") { editingId = null; renderChats(); } });
+  input.addEventListener("blur", commit);
+}
+
+/* ---------------- Menus / modal ---------------- */
+function positionMenu(menu, a) { const r = a.getBoundingClientRect(); const mw = menu.offsetWidth, mh = menu.offsetHeight; let left = r.right - mw, top = r.bottom + 6; if (left < 8) left = 8; if (left + mw > innerWidth - 8) left = innerWidth - mw - 8; if (top + mh > innerHeight - 8) top = r.top - mh - 6; if (top < 8) top = 8; menu.style.left = left + "px"; menu.style.top = top + "px"; }
+function openChatMenu(id, a) { menuChatId = id; const c = chats.find((x) => x.id === id); ctxMenu.querySelector('[data-act="pin"]').querySelector("span").textContent = c.pinned ? "📍 Unpin" : "📌 Pin"; ctxMenu.classList.remove("hidden"); positionMenu(ctxMenu, a); setTimeout(() => document.addEventListener("click", outsideChatMenu), 0); }
+function outsideChatMenu(e) { if (!ctxMenu.contains(e.target)) closeChatMenu(); }
+function closeChatMenu() { ctxMenu.classList.add("hidden"); menuChatId = null; document.removeEventListener("click", outsideChatMenu); }
+ctxMenu.addEventListener("click", (e) => { const b = e.target.closest("button"); if (!b) return; const act = b.dataset.act, id = menuChatId; closeChatMenu(); if (act === "pin") pinChat(id); else if (act === "rename") { editingId = id; renderChats(); } else if (act === "delete") askDeleteChat(id); });
+function pinChat(id) { const c = chats.find((x) => x.id === id); if (c) { c.pinned = !c.pinned; persist(); renderChats(); } }
+
+function showModal(title, msg, fn) { modal.querySelector("h3").textContent = title; modal.querySelector("p").textContent = msg; pendingConfirm = fn; modal.classList.remove("hidden"); }
+function closeModal() { modal.classList.add("hidden"); pendingConfirm = null; }
+function askDeleteChat(id) { showModal("Delete this chat?", "This permanently removes the conversation and its documents.", () => deleteChat(id)); }
+function askDeleteDoc(chatId, doc) { showModal("Delete document?", `Delete ${doc.name}? This removes its chunks from this chat.`, () => deleteDoc(chatId, doc)); }
+
+async function deleteChat(id) {
+  try { await fetch(`/chats/${id}`, { method: "DELETE" }); } catch {}
+  chats = chats.filter((c) => c.id !== id);
+  if (currentId === id) { const next = chats.find((c) => !isBlank(c)) || null; if (next) currentId = next.id; else { const c = newChatObj(); chats = [c]; currentId = c.id; } }
+  persist(); renderChats(); renderMessages();
+}
+async function deleteDoc(chatId, doc) {
+  const c = chats.find((x) => x.id === chatId); if (!c) return;
+  try { await fetch(`/chats/${chatId}/documents/${doc.doc_id}`, { method: "DELETE" }); } catch {}
+  c.documents = c.documents.filter((d) => d !== doc);
+  if (!c.documents.length) { c.status = "empty"; setStatus("Upload a PDF to continue"); }
+  persist(); renderChats(); renderMessages(); renderTopbar();
+  if (!docPopover.classList.contains("hidden")) renderPopover();
+}
+
+/* ---------------- Upload (into the active chat; new chat only from blank state) ---------------- */
+async function uploadFiles(files) {
+  const arr = Array.from(files || []).filter((f) => f.name.toLowerCase().endsWith(".pdf"));
+  if (!arr.length) { setStatus("Only PDF files are supported."); return; }
+  abortStream(); stopSpeech();
+
+  // Use the active chat; create one only if there is no active chat yet.
+  let chat = currentChat();
+  if (!chat) { chat = newChatObj(); chats.unshift(chat); currentId = chat.id; }
+  if (!chat.title || chat.title === "New chat") chat.title = arr[0].name.replace(/\.pdf$/i, "");
+
+  // capture the target chat id so a mid-upload switch can't redirect it
+  const chatId = chat.id;
+
+  // duplicate-name toast (still allowed, distinct doc_id)
+  const existing = new Set(chat.documents.filter((d) => d.status === "ready").map((d) => d.name));
+  arr.forEach((f) => { if (existing.has(f.name)) toast(`${f.name} was already in this chat, added again`); });
+
+  const placeholders = arr.map((f) => ({ doc_id: "tmp_" + uid(), name: f.name, size: f.size, pages: 0, status: "pending" }));
+  chat.documents.push(...placeholders);
+  chat.status = "indexing";
+  chat.updatedAt = Date.now();
+  persist(); renderChats(); renderMessages(); scrollChatsTop(); setStatus(`Indexing ${arr[0].name}...`);
+
+  const fd = new FormData(); arr.forEach((f) => fd.append("files", f));
+  const target = chats.find((c) => c.id === chatId); // re-resolve by captured id
+  try {
+    const r = await fetch(`/chats/${chatId}/documents`, { method: "POST", body: fd });
+    if (!r.ok) throw new Error("HTTP " + r.status);
+    const data = await r.json();
+    const metas = (data.documents || []).map((m) => ({ doc_id: m.doc_id, name: m.file_name, size: m.size, pages: m.pages, status: m.status, message: m.message }));
+    target.documents = target.documents.filter((d) => !placeholders.includes(d)).concat(metas);
+    const failed = metas.some((m) => m.status === "error");
+    target.status = failed ? "error" : "ready";
+    target.updatedAt = Date.now();
+    if (failed) showRetry(chatId, arr, "Some files failed to index (scanned? run OCR).");
+    else setStatus("Documents indexed — ready.");
+  } catch (err) {
+    placeholders.forEach((p) => (p.status = "error"));
+    target.status = "error";
+    showRetry(chatId, arr, "Indexing failed: " + err.message);
+  } finally {
+    persist(); renderChats(); renderMessages(); renderTopbar(); refreshStatus(); updateComposer(); scrollChatsTop();
+  }
+}
+
+/* ---------------- Top bar + popover ---------------- */
+function renderTopbar() {
+  const c = currentChat();
+  topbarTitle.textContent = "RAGForge";
+  tbChatName.textContent = c && c.title !== "New chat" ? c.title : "";
+  const n = c ? (c.documents || []).filter((d) => d.status === "ready").length : 0;
+  if (c && c.status === "indexing") { docChip.textContent = "⏳ Indexing..."; docChip.classList.add("has-docs"); }
+  else if (n > 0) { docChip.textContent = `📄 ${n} document${n > 1 ? "s" : ""}`; docChip.classList.add("has-docs"); }
+  else { docChip.textContent = "No documents — upload a PDF"; docChip.classList.remove("has-docs"); }
+}
+function renderPopover() {
+  const c = currentChat(); const docs = c ? c.documents : [];
+  let html = `<h4>Documents in this chat</h4>`;
+  if (!docs.length) html += `<div class="pp-empty">No documents yet. Upload a PDF to start.</div>`;
+  else for (const d of docs) {
+    const sub = d.status === "error" ? (d.message || "error") : d.status === "pending" ? "indexing..." : [fmtSize(d.size), d.pages ? d.pages + " pages" : ""].filter(Boolean).join(" · ");
+    html += `<div class="pp-item"><span class="pp-icon">📄</span><div class="pp-meta"><div class="pp-name">${escapeHtml(d.name)}</div><div class="pp-sub">${escapeHtml(sub)}</div></div><button class="pp-del" data-doc="${escapeHtml(d.doc_id)}" title="Delete">✕</button></div>`;
+  }
+  html += `<button class="pp-add" id="ppAdd">+ Add document</button>`;
+  docPopover.innerHTML = html;
+  docPopover.querySelectorAll(".pp-del").forEach((b) => b.addEventListener("click", () => { const d = c.documents.find((x) => x.doc_id === b.dataset.doc); if (d) askDeleteDoc(c.id, d); }));
+  $("ppAdd").addEventListener("click", () => { closePopover(); fileInput.click(); });
+}
+function openPopover() { renderPopover(); docPopover.classList.remove("hidden"); docChip.classList.add("open"); const r = docChip.getBoundingClientRect(); const w = docPopover.offsetWidth, h = docPopover.offsetHeight; let left = r.left, top = r.bottom + 8; if (left + w > innerWidth - 8) left = innerWidth - w - 8; if (left < 8) left = 8; if (top + h > innerHeight - 8) top = r.top - h - 8; docPopover.style.left = left + "px"; docPopover.style.top = top + "px"; setTimeout(() => document.addEventListener("click", outsidePopover), 0); }
+function outsidePopover(e) { if (!docPopover.contains(e.target) && e.target !== docChip) closePopover(); }
+function closePopover() { docPopover.classList.add("hidden"); docChip.classList.remove("open"); document.removeEventListener("click", outsidePopover); }
+
+/* ---------------- Drag & drop on chat area ---------------- */
+let dragDepth = 0;
+function hasFiles(e) { return e.dataTransfer && Array.from(e.dataTransfer.types || []).includes("Files"); }
+main.addEventListener("dragenter", (e) => { if (hasFiles(e)) { e.preventDefault(); dragDepth++; dropOverlay.classList.add("show"); } });
+main.addEventListener("dragover", (e) => { if (hasFiles(e)) { e.preventDefault(); e.dataTransfer.dropEffect = "copy"; } });
+main.addEventListener("dragleave", () => { dragDepth--; if (dragDepth <= 0) { dragDepth = 0; dropOverlay.classList.remove("show"); } });
+main.addEventListener("drop", (e) => { e.preventDefault(); dragDepth = 0; dropOverlay.classList.remove("show"); if (e.dataTransfer.files.length) uploadFiles(e.dataTransfer.files); });
+emptyDrop.addEventListener("click", () => fileInput.click());
+
+/* ---------------- Composer / messages ---------------- */
+function updateComposer() {
+  const c = currentChat();
+  const ready = hasReadyDoc(c);
+  const indexing = c && c.status === "indexing";
+  const blocked = busy || !ready || indexing;
+  chatInput.disabled = blocked; sendBtn.disabled = blocked;
+  chatInput.placeholder = !ready ? "Upload a document to start asking questions" : "Ask anything about your documents...";
+}
+function renderMessages() {
+  const c = currentChat(); messagesEl.innerHTML = "";
+  const msgs = c ? c.messages : [];
+  const ready = hasReadyDoc(c);
+  const showEmpty = msgs.length === 0 && !ready && !(c && c.status === "indexing");
+  emptyState.style.display = showEmpty ? "block" : "none";
+  main.classList.toggle("is-empty", !ready && msgs.length === 0);
+  if (msgs.length) msgs.forEach((m, i) => messagesEl.appendChild(buildMessageEl(m, i)));
+  updateComposer();
+  if (msgs.length) chatScroll.scrollTop = chatScroll.scrollHeight;
+}
+
+function buildMessageEl(m, idx) {
+  if (m.role === "user") { const w = document.createElement("div"); w.className = "msg user"; const b = document.createElement("div"); b.className = "bubble"; b.textContent = m.content; w.appendChild(b); return w; }
+  const w = document.createElement("div"); w.className = "msg assistant";
+  const route = m.route || (m.is_fallback ? "general_knowledge" : "documents");
+  if ((m.content || m.pending) && m.route !== undefined) {
+    const badge = document.createElement("div");
+    const gen = route === "general_knowledge";
+    const noMatch = route === "documents_no_match";
+    badge.className = "badge " + (gen ? "fallback" : "rag");
+    const score = (m.confidence?.score || 0).toFixed(1);
+    badge.textContent = route === "summary" ? `📝 Summary · ${score}%`
+      : route === "follow_up" ? "💬 Follow-up"
+      : gen ? "🟡 General Knowledge"
+      : noMatch ? "📄 Documents (no match)"
+      : `📄 Documents · ${score}%`;
+    w.appendChild(badge);
+  }
+  const content = document.createElement("div"); content.className = "msg-content";
+  if (m.pending && !m.content) content.innerHTML = `<div class="typing"><span></span><span></span><span></span></div>`;
+  else { content.innerHTML = renderMarkdown(m.content); if (m.pending) content.classList.add("cursor"); }
+  w.appendChild(content);
+  if (m.sources && m.sources.length) w.appendChild(buildSources(m.sources));
+  if (!m.pending) w.appendChild(buildActions(m, idx));
+  return w;
+}
+function buildSources(sources) {
+  const box = document.createElement("div"); box.className = "sources";
+  sources.forEach((s) => {
+    const name = String(s.file_name || s.source || "document").split(/[\\/]/).pop().replace(/^temp_/, "");
+    const chip = document.createElement("button"); chip.className = "cite-chip"; chip.textContent = `📄 ${name} · p.${s.page}`;
+    const pop = document.createElement("div"); pop.className = "cite-pop hidden"; pop.innerHTML = `<div class="cp-head">${escapeHtml(name)} — Page ${escapeHtml(s.page)}</div>${escapeHtml(s.content || "")}`;
+    chip.addEventListener("click", () => pop.classList.toggle("hidden")); box.appendChild(chip); box.appendChild(pop);
+  }); return box;
+}
+function buildActions(m, idx) {
+  const actions = document.createElement("div"); actions.className = "msg-actions";
+  const mk = (cls, svg, title, fn) => { const b = document.createElement("button"); b.className = "msg-icon-btn " + cls; b.title = title; b.innerHTML = svg; b.addEventListener("click", fn); return b; };
+  const copyBtn = mk("copy", ICONS.copy, "Copy", () => { navigator.clipboard?.writeText(m.content || ""); copyBtn.innerHTML = ICONS.check; copyBtn.classList.add("done"); setTimeout(() => { copyBtn.innerHTML = ICONS.copy; copyBtn.classList.remove("done"); }, 1500); });
+  const speakBtn = mk("speak", ICONS.speaker, "Read aloud", () => toggleSpeech(m, speakBtn)); if (!("speechSynthesis" in window)) speakBtn.style.display = "none";
+  const upBtn = mk("thumbs up", ICONS.up, "Good response", () => { m.feedback = m.feedback === "up" ? null : "up"; persist(); refreshFeedback(m, actions); });
+  const downBtn = mk("thumbs down", ICONS.down, "Bad response", () => { m.feedback = m.feedback === "down" ? null : "down"; persist(); refreshFeedback(m, actions); });
+  const regenBtn = mk("regen", ICONS.regen, "Regenerate", () => regenerate(idx));
+  actions.append(copyBtn, speakBtn, upBtn, downBtn, regenBtn); refreshFeedback(m, actions); return actions;
+}
+function refreshFeedback(m, a) { a.querySelector(".up")?.classList.toggle("active", m.feedback === "up"); a.querySelector(".down")?.classList.toggle("active", m.feedback === "down"); }
+
+/* ---------------- Ask (streaming) ---------------- */
+function abortStream() { if (currentAbort) { try { currentAbort.abort(); } catch {} currentAbort = null; } }
+function buildHistory(messages) {
+  const out = [];
+  for (let i = 0; i < messages.length; i++) {
+    if (messages[i].role === "user") {
+      const a = messages[i + 1];
+      if (a && a.role === "assistant" && a.content && !a.pending) { out.push({ question: messages[i].content, answer: a.content }); i++; }
+    }
+  }
+  return out.slice(-MEMORY_WINDOW);
+}
+async function streamAsk(chatId, question, history, onEvent) {
+  currentAbort = new AbortController();
+  const res = await fetch(`/chats/${chatId}/ask`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ question, history, regenerate: false }), signal: currentAbort.signal });
+  if (!res.ok || !res.body) throw new Error("Request failed: " + res.status);
+  const reader = res.body.getReader(); const dec = new TextDecoder(); let buf = "";
+  while (true) { const { done, value } = await reader.read(); if (done) break; buf += dec.decode(value, { stream: true }); let i; while ((i = buf.indexOf("\n\n")) >= 0) { const f = buf.slice(0, i); buf = buf.slice(i + 2); const line = f.split("\n").find((l) => l.startsWith("data:")); if (line) { try { onEvent(JSON.parse(line.slice(5).trim())); } catch {} } } }
+}
+function setBusy(s) { busy = s; updateComposer(); }
+function setStatus(t) { statusLine.textContent = t || ""; }
+
+let toastTimer = null;
+function toast(msg) {
+  let el = document.getElementById("rfToast");
+  if (!el) { el = document.createElement("div"); el.id = "rfToast"; el.className = "toast"; document.body.appendChild(el); }
+  el.textContent = msg; el.classList.add("show");
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => el.classList.remove("show"), 2600);
+}
+let pendingRetry = null;
+function showRetry(chatId, files, msg) {
+  pendingRetry = { chatId, files };
+  statusLine.innerHTML = `${escapeHtml(msg)} <button type="button" class="retry-btn" id="retryBtn">Retry</button>`;
+  $("retryBtn").addEventListener("click", () => { const r = pendingRetry; pendingRetry = null; setStatus(""); uploadFiles(r.files); });
+}
+function scrollChatsTop() { if (sbChats) sbChats.scrollTop = 0; }
+
+async function runAssistant(chat, userText) {
+  const asst = { id: uid(), role: "assistant", content: "", sources: [], route: undefined, confidence: null, debug: null, pending: true };
+  chat.messages.push(asst); setBusy(true); renderMessages();
+  const idx = chat.messages.length - 1;
+  const contentEl = () => messagesEl.children[idx]?.querySelector(".msg-content");
+  const history = buildHistory(chat.messages.slice(0, idx));
+  const myAbort = currentAbort;
+  try {
+    await streamAsk(chat.id, userText, history, (ev) => {
+      if (ev.type === "status") setStatus(ev.message);
+      else if (ev.type === "token") { asst.content += ev.content; const el = contentEl(); if (el) { el.classList.remove("cursor"); el.innerHTML = renderMarkdown(asst.content); el.classList.add("cursor"); } chatScroll.scrollTop = chatScroll.scrollHeight; }
+      else if (ev.type === "result") { asst.sources = ev.sources || []; asst.route = ev.route; asst.is_fallback = ev.is_fallback; asst.confidence = ev.confidence; asst.debug = ev.debug; }
+      else if (ev.type === "error") asst.content = "⚠️ " + ev.message;
+      else if (ev.type === "done") setStatus("");
+    });
+  } catch (err) {
+    if (!myAbort || !myAbort.signal.aborted) asst.content = "⚠️ " + err.message;
+  } finally {
+    if (myAbort) myAbort = null;
+    asst.pending = false; chat.updatedAt = Date.now(); setBusy(false); persist(); renderChats(); renderMessages();
+    if (asst.debug) renderInspector(asst.debug);
+  }
+}
+
+async function sendMessage(text) {
+  const chat = currentChat(); if (!chat || busy) return;
+  if (chat.status === "indexing") { setStatus("Indexing documents, please wait..."); return; }
+  if (!hasReadyDoc(chat)) { setStatus("Upload a document to start asking questions"); return; }
+  stopSpeech(); abortStream();
+  chat.messages.push({ id: uid(), role: "user", content: text });
+  chat.updatedAt = Date.now();
+  if (!chat.title || chat.title === "New chat") chat.title = text.slice(0, 40);
+  persist(); renderChats(); renderMessages();
+  await runAssistant(chat, text);
+}
+async function regenerate(idx) {
+  const chat = currentChat(); if (!chat || busy) return;
+  let ui = -1; for (let i = idx - 1; i >= 0; i--) if (chat.messages[i].role === "user") { ui = i; break; }
+  if (ui < 0) return;
+  stopSpeech(); abortStream();
+  const userText = chat.messages[ui].content;
+  chat.messages = chat.messages.slice(0, ui + 1);
+  persist(); await runAssistant(chat, userText);
+}
+
+/* ---------------- Inspector ---------------- */
+function gradeClass(l) { l = (l || "").toLowerCase(); return l === "correct" ? "correct" : l === "ambiguous" ? "ambiguous" : "removed"; }
+function renderInspector(d) {
+  if (!d) { inspectorBody.innerHTML = `<div class="insp-empty">Ask a question to inspect the full trace.</div>`; return; }
+  const route = d.route || "—";
+  let html = `<div class="metrics">
+    <div class="metric"><div class="m-label">Route</div><div class="m-value" style="font-size:14px">${escapeHtml(route)}</div></div>
+    <div class="metric"><div class="m-label">Confidence</div><div class="m-value">${(d.confidence_score || 0).toFixed(1)}%</div></div>
+    <div class="metric"><div class="m-label">BM25 / Vector</div><div class="m-value" style="font-size:14px">${d.bm25_hits ?? "—"} / ${d.vector_hits ?? "—"}</div></div>
+    <div class="metric"><div class="m-label">In Index</div><div class="m-value">${d.chunks_in_index ?? "—"}</div></div>
+  </div>`;
+  html += `<div class="status-line" style="padding:0 2px 8px">intent: ${escapeHtml(d.intent || "—")} · small_doc: ${d.small_doc ? "yes" : "no"} · CRAG: ${escapeHtml(d.crag_grade || "—")} · retries: ${d.retries ?? 0} · verifier: ${escapeHtml(d.verifier_result || "—")} · ${d.timings_ms?.total_ms ?? "—"} ms<br>normalized: ${escapeHtml(d.normalized_question || "")}${d.fuzzy_matches && d.fuzzy_matches.length ? " · fuzzy: " + escapeHtml(d.fuzzy_matches.join(", ")) : ""}</div>`;
+  if (d.rewrites && d.rewrites.length) html += `<div class="section-title">Rewrites</div>` + d.rewrites.map((q) => `<div class="chunk ambiguous"><div class="c-body">${escapeHtml(q)}</div></div>`).join("");
+  const chunks = d.chunks || [];
+  if (chunks.length) {
+    html += `<div class="section-title">Final Context Chunks</div>`;
+    chunks.forEach((c, i) => {
+      const label = c.grade?.label || c.grade || "Unknown"; const reason = c.grade?.explanation || "";
+      html += `<div class="chunk ${gradeClass(label)}"><div class="c-head"><span>Rank ${i + 1} · ${escapeHtml(label)}</span><span class="c-score">Score ${(c.score || 0).toFixed(4)} · p.${escapeHtml(c.page)}</span></div><div class="c-score" style="margin-bottom:6px">${escapeHtml(c.source || "")}</div>${reason ? `<div class="c-reason">${escapeHtml(reason)}</div>` : ""}<div class="c-body">${escapeHtml(c.content || "")}</div></div>`;
+    });
+  } else html += `<div class="insp-empty">No chunks retrieved.</div>`;
+  inspectorBody.innerHTML = html;
+}
+function openInspector() { const last = currentChat()?.messages.slice().reverse().find((m) => m.debug); renderInspector(last ? last.debug : null); inspectorPanel.classList.toggle("left", settings.sidebarSide === "right"); inspectorPanel.classList.add("open"); inspectorPanel.setAttribute("aria-hidden", "false"); overlay.classList.remove("hidden"); requestAnimationFrame(() => overlay.classList.add("show")); }
+function closeInspector() { inspectorPanel.classList.remove("open"); inspectorPanel.setAttribute("aria-hidden", "true"); overlay.classList.remove("show"); setTimeout(() => overlay.classList.add("hidden"), 200); }
+
+/* ---------------- Status / theme / layout ---------------- */
+async function refreshStatus() { try { const d = await fetch("/api/status").then((r) => r.json()); if (d.documents_loaded) { kbChip.textContent = "Knowledge base: Ready"; kbChip.className = "kb-chip ready"; } else { kbChip.textContent = "Knowledge base: Empty"; kbChip.className = "kb-chip empty"; } const m = d.model || "openai/gpt-oss-20b"; modelName.textContent = m; modelChip.textContent = m; } catch {} }
+function applyTheme(t) { document.documentElement.setAttribute("data-theme", t); theme = t; save(LS.theme, t); }
+function applyLayout() { app.classList.toggle("side-right", settings.sidebarSide === "right"); app.classList.toggle("sb-collapsed", !!settings.collapsed); app.style.setProperty("--sb-width", clampW(settings.sidebarWidth || DEF_SB) + "px"); }
+
+/* ---------------- Events ---------------- */
+$("newChatBtn").addEventListener("click", newChat);
+$("collapseBtn").addEventListener("click", () => { settings.collapsed = true; applyLayout(); persist(); setTimeout(() => $("expandBtn").classList.remove("hidden"), 200); });
+$("expandBtn").addEventListener("click", () => { settings.collapsed = false; applyLayout(); persist(); $("expandBtn").classList.add("hidden"); });
+$("sideToggle").addEventListener("click", () => { settings.sidebarSide = settings.sidebarSide === "right" ? "left" : "right"; applyLayout(); persist(); if (inspectorPanel.classList.contains("open")) inspectorPanel.classList.toggle("left", settings.sidebarSide === "right"); });
+$("attachBtn").addEventListener("click", () => fileInput.click());
+fileInput.addEventListener("change", (e) => { uploadFiles(e.target.files); fileInput.value = ""; });
+docChip.addEventListener("click", (e) => { e.stopPropagation(); docPopover.classList.contains("hidden") ? openPopover() : closePopover(); });
+$("inspectorBtn").addEventListener("click", () => inspectorPanel.classList.contains("open") ? closeInspector() : openInspector());
+$("inspectorClose").addEventListener("click", closeInspector);
+overlay.addEventListener("click", closeInspector);
+$("themeBtn").addEventListener("click", () => applyTheme(document.documentElement.getAttribute("data-theme") === "dark" ? "light" : "dark"));
+$("modalCancel").addEventListener("click", closeModal);
+$("modalConfirm").addEventListener("click", () => { const fn = pendingConfirm; closeModal(); if (fn) fn(); });
+modal.addEventListener("click", (e) => { if (e.target === modal) closeModal(); });
+chatForm.addEventListener("submit", (e) => { e.preventDefault(); const t = chatInput.value.trim(); if (!t || busy) return; chatInput.value = ""; chatInput.style.height = "auto"; sendMessage(t); });
+chatInput.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey && !chatInput.disabled) { e.preventDefault(); chatForm.requestSubmit(); } });
+chatInput.addEventListener("input", () => { chatInput.style.height = "auto"; chatInput.style.height = Math.min(chatInput.scrollHeight, 220) + "px"; });
+document.addEventListener("keydown", (e) => {
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") { e.preventDefault(); activateSearch(); return; }
+  if (e.key === "Escape") { if (!ctxMenu.classList.contains("hidden")) return closeChatMenu(); closePopover(); if (!modal.classList.contains("hidden")) closeModal(); return; }
+  if (ctxMenu.classList.contains("hidden") || menuChatId == null) return;
+  const k = e.key.toLowerCase(); if (k === "p") { e.preventDefault(); const id = menuChatId; closeChatMenu(); pinChat(id); } else if (k === "r") { e.preventDefault(); const id = menuChatId; closeChatMenu(); editingId = id; renderChats(); } else if (k === "d") { e.preventDefault(); const id = menuChatId; closeChatMenu(); askDeleteChat(id); }
+});
+
+/* ---------------- Init ---------------- */
+applyTheme(theme); applyLayout(); initResizer();
+window.addEventListener("beforeunload", stopSpeech);
+if (settings.collapsed) $("expandBtn").classList.remove("hidden");
+renderChats(); renderMessages(); refreshStatus(); updateComposer();
+persist();

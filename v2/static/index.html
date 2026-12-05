@@ -1,0 +1,159 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>RAGForge — Corrective Hybrid RAG</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div class="app" id="app">
+
+    <!-- ============ Sidebar ============ -->
+    <aside class="sidebar" id="sidebar">
+      <!-- Fixed top: logo, new chat, search -->
+      <div class="sb-top">
+        <div class="sb-header">
+          <div class="logo"><span class="logo-mark">✦</span><span class="logo-text">RAGForge</span></div>
+          <div class="sb-header-actions">
+            <button class="icon-btn" id="sideToggle" title="Move sidebar left/right" aria-label="Toggle sidebar side">
+              <svg viewBox="0 0 24 24" width="18" height="18"><rect x="3" y="4" width="18" height="16" rx="2" fill="none" stroke="currentColor" stroke-width="2"/><path d="M9 4v16" stroke="currentColor" stroke-width="2"/></svg>
+            </button>
+            <button class="icon-btn" id="collapseBtn" title="Collapse sidebar" aria-label="Collapse sidebar">
+              <svg viewBox="0 0 24 24" width="18" height="18"><path d="M15 6l-6 6 6 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            </button>
+          </div>
+        </div>
+
+        <button class="new-chat" id="newChatBtn"><span class="nc-plus">+</span> New chat</button>
+
+        <!-- Inline search: the row itself becomes the input -->
+        <div class="search-row" id="searchRow">
+          <svg class="search-icon" viewBox="0 0 24 24" width="16" height="16"><circle cx="11" cy="11" r="7" fill="none" stroke="currentColor" stroke-width="2"/><path d="M20 20l-3.5-3.5" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+          <span class="search-label" id="searchLabel">Search chats</span>
+          <input type="text" id="searchInput" class="search-input hidden" placeholder="Search chats..." autocomplete="off" />
+          <button class="search-clear hidden" id="searchClear" title="Clear search" aria-label="Clear search">✕</button>
+        </div>
+      </div>
+
+      <!-- Scrollable middle: only the chats list scrolls -->
+      <div class="sb-chats" id="sbChats">
+        <div id="chatList"></div>
+      </div>
+
+      <!-- Fixed bottom: profile / status -->
+      <div class="sb-footer">
+        <div class="profile">
+          <div class="avatar">R</div>
+          <div class="profile-meta">
+            <div class="kb-chip" id="kbChip">Knowledge base: —</div>
+            <div class="model-name" id="modelName">—</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Drag handle to resize the sidebar (inner edge) -->
+      <div class="sb-resizer" id="sbResizer" title="Drag to resize"></div>
+    </aside>
+
+    <!-- ============ Main ============ -->
+    <main class="main" id="main">
+      <header class="topbar">
+        <button class="icon-btn hidden" id="expandBtn" title="Expand sidebar" aria-label="Expand sidebar">
+          <svg viewBox="0 0 24 24" width="18" height="18"><path d="M9 6l6 6-6 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        </button>
+        <div class="topbar-title" id="topbarTitle">RAGForge</div>
+
+        <div class="topbar-chat-meta">
+          <span class="tb-chat-name" id="tbChatName"></span>
+          <button class="doc-chip" id="docChip">No documents — upload a PDF</button>
+        </div>
+
+        <div class="topbar-actions">
+          <button class="icon-btn" id="themeBtn" title="Toggle theme" aria-label="Toggle theme">
+            <svg viewBox="0 0 24 24" width="18" height="18"><path d="M12 3a9 9 0 1 0 9 9 7 7 0 0 1-9-9z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg>
+          </button>
+          <button class="inspector-toggle" id="inspectorBtn">
+            <svg viewBox="0 0 24 24" width="16" height="16"><path d="M4 6h16M4 12h16M4 18h10" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+            Inspector
+          </button>
+        </div>
+      </header>
+
+      <div class="chat-scroll" id="chatScroll">
+        <div class="empty-state" id="emptyState">
+          <div class="sparkle">✦</div>
+          <h1>Ask anything about your documents</h1>
+          <p class="empty-sub">Add PDFs to start a chat, then ask questions.</p>
+          <div class="empty-drop" id="emptyDrop">
+            <span class="ed-icon">📄</span>
+            <span class="ed-title">Upload a PDF to start a chat</span>
+            <span class="ed-sub">click or drag &amp; drop · multiple files</span>
+          </div>
+        </div>
+        <div class="messages" id="messages"></div>
+      </div>
+
+      <div class="composer-wrap">
+        <form class="composer" id="chatForm">
+          <textarea id="chatInput" rows="1" placeholder="Ask anything about your documents..."></textarea>
+          <div class="composer-row">
+            <button type="button" class="attach-btn" id="attachBtn" title="Attach PDFs" aria-label="Attach PDFs">
+              <svg viewBox="0 0 24 24" width="20" height="20"><path d="M12 5v14M5 12h14" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+            </button>
+            <div class="composer-right">
+              <span class="model-chip" id="modelChip">openai/gpt-oss-20b</span>
+              <button type="submit" class="send-btn" id="sendBtn" aria-label="Send">
+                <svg viewBox="0 0 24 24" width="18" height="18"><path d="M12 19V5M6 11l6-6 6 6" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              </button>
+            </div>
+          </div>
+          <div class="status-line" id="statusLine"></div>
+        </form>
+      </div>
+
+      <!-- Drag & drop overlay for PDFs -->
+      <div class="drop-overlay" id="dropOverlay">Drop PDFs to add them to this chat</div>
+    </main>
+
+    <!-- Hidden file input (shared by popover, attach button, drag & drop) -->
+    <input type="file" id="fileInput" accept="application/pdf" multiple hidden />
+
+    <!-- ============ Top-bar document popover ============ -->
+    <div class="doc-popover hidden" id="docPopover"></div>
+
+    <!-- ============ Chat context menu (reused) ============ -->
+    <div class="ctx-menu hidden" id="ctxMenu">
+      <button data-act="pin"><span>📌 Pin</span><kbd>P</kbd></button>
+      <button data-act="rename"><span>✏️ Rename</span><kbd>R</kbd></button>
+      <button data-act="delete" class="danger"><span>🗑 Delete</span><kbd>D</kbd></button>
+    </div>
+
+    <!-- ============ Confirm modal ============ -->
+    <div class="modal-backdrop hidden" id="modal">
+      <div class="modal">
+        <h3>Delete this chat?</h3>
+        <p>This permanently removes the conversation and its uploaded documents.</p>
+        <div class="modal-actions">
+          <button class="btn-ghost" id="modalCancel">Cancel</button>
+          <button class="btn-danger" id="modalConfirm">Delete</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- ============ Inspector slide-over ============ -->
+    <div class="inspector-panel" id="inspectorPanel" aria-hidden="true">
+      <div class="inspector-head">
+        <h2>Retrieval Inspector</h2>
+        <button class="icon-btn" id="inspectorClose" aria-label="Close inspector">
+          <svg viewBox="0 0 24 24" width="18" height="18"><path d="M6 6l12 12M18 6L6 18" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+        </button>
+      </div>
+      <div class="inspector-body" id="inspectorBody"></div>
+    </div>
+    <div class="overlay hidden" id="overlay"></div>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
