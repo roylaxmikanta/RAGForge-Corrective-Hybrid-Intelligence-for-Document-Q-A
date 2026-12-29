@@ -71,7 +71,7 @@ def _cookie(request, response, name, value, ttl):
 
 
 @auth.get("/auth/login")
-async def login(request: Request):
+async def login(request: Request, mobile: bool = False):
     if not CLIENT:
         raise HTTPException(503, "Configure Hugging Face OAuth before signing in.")
     state = secrets.token_urlsafe()
@@ -79,7 +79,7 @@ async def login(request: Request):
     verifier = secrets.token_urlsafe(48)
     challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=")
     callback = request.state.origin + "/auth/callback"
-    _remember(_pending, _digest(state + "." + binding), (verifier, callback), 600)
+    _remember(_pending, _digest(state + "." + binding), (verifier, callback, "/mobile" if mobile else "/"), 600)
     query = urlencode(dict(client_id=CLIENT, redirect_uri=callback, response_type="code",
                            scope="openid profile email", state=state,
                            code_challenge=challenge.decode(), code_challenge_method="S256"))
@@ -104,23 +104,24 @@ async def _userinfo(code, verifier, callback):
 async def callback(request: Request, code: str = "", state: str = ""):
     binding = request.cookies.get(request.state.prefix + "rf_login", "")
     deadline, flow = _pending.pop(_digest(state + "." + binding), (0, None))
-    failure = RedirectResponse("/?login=failed", 303)
+    home = flow[2] if flow else "/"
+    failure = RedirectResponse(home + "?login=failed", 303)
     _cookie(request, failure, "rf_login", "", 0)
     if not code or deadline <= time.monotonic() or flow[1] != request.state.origin + "/auth/callback":
         return failure
     try:
-        info = await _userinfo(code, *flow)
+        info = await _userinfo(code, *flow[:2])
     except (httpx.HTTPError, ValueError, KeyError, TypeError):
         return failure
     if not info.get("sub") or not info.get("email") or info.get("email_verified") is not True:
-        failure.headers["location"] = "/?login=verify"
+        failure.headers["location"] = home + "?login=verify"
         return failure
     # Bind to the immutable account ID. Email can change or be recycled.
     user = Identity(_digest("hf:" + info["sub"]), info["email"], secrets.token_urlsafe())
     _sessions.pop(request.state.session_key, None)
     sid = secrets.token_urlsafe()
     _remember(_sessions, _digest(sid), user, SESSION_SECONDS)
-    response = RedirectResponse("/", 303)
+    response = RedirectResponse(home, 303)
     _cookie(request, response, "rf_login", "", 0)
     _cookie(request, response, "ragforge", sid, SESSION_SECONDS)
     return response
@@ -160,7 +161,9 @@ async def protect(request: Request, call_next):
         user = None
     request.state.user = user
     public = path in {"/", "/healthz", "/auth/login", "/auth/callback",
-                      "/static/styles.css", "/static/login.js"}
+                      "/static/styles.css", "/static/login.js", "/mobile", "/mobile-sw.js",
+                      "/static/mobile.js", "/static/mobile.css", "/static/mobile.webmanifest",
+                      "/static/icon-192.png", "/static/icon-512.png"}
     if not user and not public:
         return JSONResponse({"detail": "Sign in first."}, 401, headers={"Cache-Control": "no-store"})
 
@@ -172,6 +175,9 @@ async def protect(request: Request, call_next):
         size = request.headers.get("content-length", "0")
         upload = path.endswith(("/documents", "/upload"))
         limit = 25 * 1024 * 1024 if upload else 256 * 1024
+        if path == "/api/voice/transcribe":
+            limit = 3 * 1024 * 1024
+            upload = True
         if ("transfer-encoding" in request.headers or not re.fullmatch(r"[0-9]{1,9}", size)
                 or int(size) > limit):
             return JSONResponse({"detail": "Request too large or missing fixed length."}, 413)
@@ -180,9 +186,10 @@ async def protect(request: Request, call_next):
     response = await call_next(request)
     response.headers["Cache-Control"] = "private, no-store"
     response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["Permissions-Policy"] = "microphone=(self), camera=(), geolocation=()"
     response.headers["Referrer-Policy"] = "no-referrer"
     response.headers["Content-Security-Policy"] = (
-        "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
+        "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; media-src 'self' blob:; "
         "object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
     )
     return response

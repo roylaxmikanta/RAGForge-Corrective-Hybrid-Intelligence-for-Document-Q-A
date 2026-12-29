@@ -15,8 +15,8 @@ def publish(repo):
     volumes = [v for v in runtime["volumes"] if v["type"] == "bucket" and v["mountPath"] == "/data"]
     if len(volumes) != 1 or not api.bucket_info(volumes[0]["source"]).private:
         raise RuntimeError("Expected a private data bucket")
-    files = ["space_app.py", "config.py", "requirements.txt", "LICENSE"]
-    for pattern in ("rag/*.py", "v2/*.py", "v2/static/*.html", "v2/static/*.css", "v2/static/*.js"):
+    files = ["space_app.py", "config.py", "requirements.txt", "LICENSE", "packages.txt"]
+    for pattern in ("rag/*.py", "v2/*.py", "v2/static/*.html", "v2/static/*.css", "v2/static/*.js", "v2/static/*.webmanifest", "v2/static/icon-*.png"):
         files.extend(p.as_posix() for p in Path(".").glob(pattern))
     ops = [CommitOperationAdd(path_in_repo=f, path_or_fileobj=f) for f in files]
     ops.append(CommitOperationAdd(path_in_repo="README.md", path_or_fileobj="deploy/space.md"))

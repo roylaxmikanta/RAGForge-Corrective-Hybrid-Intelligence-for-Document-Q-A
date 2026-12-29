@@ -35,7 +35,7 @@ async function api(path, options = {}) {
   const response = await fetch(path, { ...options, headers });
   if (response.status === 401 || response.status === 403) {
     app.classList.add("hidden");
-    location.replace("/");
+    location.replace(location.pathname);
     throw new Error("Please sign in again.");
   }
   return response;
@@ -106,19 +106,8 @@ const ICONS = {
 };
 
 /* ---------------- Read aloud ---------------- */
-let speaking = { id: null, btn: null };
-function stripMd(t) { return String(t || "").replace(/```[\s\S]*?```/g, " code ").replace(/`([^`]+)`/g, "$1").replace(/!\[[^\]]*\]\([^)]+\)/g, "").replace(/\[([^\]]+)\]\([^)]+\)/g, "$1").replace(/[#>*_~]/g, "").replace(/\s+/g, " ").trim(); }
-function stopSpeech() { if ("speechSynthesis" in window) window.speechSynthesis.cancel(); if (speaking.btn) speaking.btn.classList.remove("active"); speaking = { id: null, btn: null }; }
-function toggleSpeech(m, btn) {
-  if (!("speechSynthesis" in window)) { btn.title = "Read aloud is not supported"; return; }
-  if (speaking.id === m.id) { stopSpeech(); return; }
-  stopSpeech();
-  const u = new SpeechSynthesisUtterance(stripMd(m.content)); u.rate = 1;
-  u.onend = () => { if (speaking.btn === btn) { btn.classList.remove("active"); speaking = { id: null, btn: null }; } };
-  u.onerror = () => { btn.classList.remove("active"); speaking = { id: null, btn: null }; };
-  speaking = { id: m.id, btn }; btn.classList.add("active"); window.speechSynthesis.speak(u);
-}
 
+function stripMd(t) { return String(t || "").replace(/```[\s\S]*?```/g, " code ").replace(/`([^`]+)`/g, "$1").replace(/!\[[^\]]*\]\([^)]+\)/g, "").replace(/\[([^\]]+)\]\([^)]+\)/g, "$1").replace(/[#>*_~]/g, "").replace(/\s+/g, " ").trim(); }
 /* ---------------- Sidebar resize ---------------- */
 const MIN_SB = 220, MAX_SB = 480, DEF_SB = 260;
 let sbDrag = null;
@@ -168,13 +157,14 @@ function chatItemHtml(c) {
   const status = c.status === "indexing" ? " ⏳" : "";
   return `<div class="chat-item${active}" data-id="${c.id}"><span class="ci-title">${escapeHtml(c.title)}${status}</span>${badge}<button class="ci-menu-btn" title="More">⋯</button></div>`;
 }
-function selectChat(id) { if (busy) abortStream(); stopSpeech(); currentId = id; persist(); renderChats(); renderMessages(); closeChatMenu(); hideMobileSidebar(); }
+function selectChat(id) { cancelVoice(); if (busy) abortStream(); stopSpeech(); currentId = id; persist(); renderChats(); renderMessages(); closeChatMenu(); hideMobileSidebar(); }
 function hideMobileSidebar() {
   if (mobile.matches) { settings.collapsed = true; applyLayout(); $("expandBtn").classList.remove("hidden"); }
 }
 
 /* ---------------- New chat (blank, not saved until a doc arrives) ---------------- */
 function newChat() {
+  cancelVoice();
   hideMobileSidebar();
   abortStream(); stopSpeech();
   const blank = chats.find(isBlank);
@@ -314,7 +304,8 @@ function updateComposer() {
   const ready = hasReadyDoc(c);
   const indexing = c && c.status === "indexing";
   const blocked = busy || !ready || indexing;
-  chatInput.disabled = blocked; sendBtn.disabled = blocked;
+  chatInput.disabled = sendBtn.disabled = blocked || !!recording;
+  mic.disabled = blocked || (!!recording && recording.recorder?.state !== "recording");
   chatInput.placeholder = !ready ? "Upload a document to start asking questions" : "Ask anything about your documents...";
 }
 function renderMessages() {
@@ -338,12 +329,12 @@ function buildMessageEl(m, idx) {
     const gen = route === "general_knowledge";
     const noMatch = route === "documents_no_match";
     badge.className = "badge " + (gen ? "fallback" : "rag");
-    const score = (m.confidence?.score || 0).toFixed(1);
-    badge.textContent = route === "summary" ? `📝 Summary · ${score}%`
+
+    badge.textContent = route === "summary" ? `Highlights`
       : route === "follow_up" ? "💬 Follow-up"
       : gen ? "🟡 General Knowledge"
       : noMatch ? "📄 Documents (no match)"
-      : `📄 Documents · ${score}%`;
+      : `${m.translated ? "Translated excerpt" : "Document excerpt"}`;
     w.appendChild(badge);
   }
   const content = document.createElement("div"); content.className = "msg-content";
@@ -367,7 +358,7 @@ function buildActions(m, idx) {
   const actions = document.createElement("div"); actions.className = "msg-actions";
   const mk = (cls, svg, title, fn) => { const b = document.createElement("button"); b.className = "msg-icon-btn " + cls; b.title = title; b.innerHTML = svg; b.addEventListener("click", fn); return b; };
   const copyBtn = mk("copy", ICONS.copy, "Copy", () => { navigator.clipboard?.writeText(m.content || ""); copyBtn.innerHTML = ICONS.check; copyBtn.classList.add("done"); setTimeout(() => { copyBtn.innerHTML = ICONS.copy; copyBtn.classList.remove("done"); }, 1500); });
-  const speakBtn = mk("speak", ICONS.speaker, "Read aloud", () => toggleSpeech(m, speakBtn)); if (!("speechSynthesis" in window)) speakBtn.style.display = "none";
+  const speakBtn = mk("speak", ICONS.speaker, "Read aloud", () => toggleSpeech(m, speakBtn));
   const upBtn = mk("thumbs up", ICONS.up, "Good response", () => { m.feedback = m.feedback === "up" ? null : "up"; patchChat(currentId, { message_id: m.id, feedback: m.feedback }); refreshFeedback(m, actions); });
   const downBtn = mk("thumbs down", ICONS.down, "Bad response", () => { m.feedback = m.feedback === "down" ? null : "down"; patchChat(currentId, { message_id: m.id, feedback: m.feedback }); refreshFeedback(m, actions); });
   const regenBtn = mk("regen", ICONS.regen, "Regenerate", () => regenerate(idx));
@@ -377,8 +368,8 @@ function refreshFeedback(m, a) { a.querySelector(".up")?.classList.toggle("activ
 
 /* ---------------- Ask (streaming) ---------------- */
 function abortStream() { if (currentAbort) { try { currentAbort.abort(); } catch {} currentAbort = null; } }
-async function streamAsk(chatId, question, regenerate_id, onEvent) {
-  const res = await api(`chats/${chatId}/ask`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ question, regenerate_id }), signal: currentAbort.signal });
+async function streamAsk(chatId, question, regenerate_id, replyLanguage, onEvent) {
+  const res = await api(`chats/${chatId}/ask`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ question, regenerate_id, language: replyLanguage }), signal: currentAbort.signal });
   if (!res.ok || !res.body) throw new Error("Request failed: " + res.status);
   const reader = res.body.getReader(); const dec = new TextDecoder(); let buf = "";
   while (true) { const { done, value } = await reader.read(); if (done) break; buf += dec.decode(value, { stream: true }); let i; while ((i = buf.indexOf("\n\n")) >= 0) { const f = buf.slice(0, i); buf = buf.slice(i + 2); const line = f.split("\n").find((l) => l.startsWith("data:")); if (line) { try { onEvent(JSON.parse(line.slice(5).trim())); } catch {} } } }
@@ -403,17 +394,20 @@ function scrollChatsTop() { if (sbChats) sbChats.scrollTop = 0; }
 
 async function runAssistant(chat, userText, idx = chat.messages.length) {
   const oldId = chat.messages[idx]?.id;
+  const replyLanguage = oldId ? chat.messages[idx].requested_language : (language.value === "auto" ? detectedLanguage : language.value);
+  const readReply = !oldId && !!detectedLanguage;
+  detectedLanguage = null;
   const asst = { id: uid(), role: "assistant", content: "", sources: [], route: undefined, confidence: null, debug: null, pending: true };
   chat.messages[idx] = asst; setBusy(true); renderMessages();
   const contentEl = () => messagesEl.children[idx]?.querySelector(".msg-content");
   const myAbort = new AbortController();
   currentAbort = myAbort;
   try {
-    await streamAsk(chat.id, userText, oldId, (ev) => {
+    await streamAsk(chat.id, userText, oldId, replyLanguage, (ev) => {
       if (ev.id) asst.id = ev.id;
       if (ev.type === "status") setStatus(ev.message);
       else if (ev.type === "token") { asst.content += ev.content; const el = contentEl(); if (el) { el.classList.remove("cursor"); el.innerHTML = renderMarkdown(asst.content); el.classList.add("cursor"); } chatScroll.scrollTop = chatScroll.scrollHeight; }
-      else if (ev.type === "result") { asst.sources = ev.sources || []; asst.route = ev.route; asst.is_fallback = ev.is_fallback; asst.confidence = ev.confidence; asst.debug = ev.debug; }
+      else if (ev.type === "result") { asst.language = ev.language; asst.requested_language = ev.requested_language; asst.translated = ev.translated; asst.sources = ev.sources || []; asst.route = ev.route; asst.is_fallback = ev.is_fallback; asst.confidence = ev.confidence; asst.debug = ev.debug; }
       else if (ev.type === "error") asst.content = "⚠️ " + ev.message;
       else if (ev.type === "done") setStatus("");
     });
@@ -424,7 +418,11 @@ async function runAssistant(chat, userText, idx = chat.messages.length) {
     if (currentAbort === myAbort) currentAbort = null;
     if (!currentAbort) setBusy(false);
     persist(); renderChats(); renderMessages();
-    if (asst.debug && currentId === chat.id) renderInspector(asst.debug);
+    if (asst.debug && currentId === chat.id && !myAbort.signal.aborted) {
+      renderInspector(asst.debug);
+      if (asst.language !== asst.requested_language) toast("Translation unavailable. Showing the source language.");
+      if (readReply && playback.checked && !document.hidden) toggleSpeech(asst, messagesEl.children[idx]?.querySelector(".speak"));
+    }
   }
 }
 
@@ -455,18 +453,18 @@ function renderInspector(d) {
   const route = d.route || "—";
   let html = `<div class="metrics">
     <div class="metric"><div class="m-label">Route</div><div class="m-value" style="font-size:14px">${escapeHtml(route)}</div></div>
-    <div class="metric"><div class="m-label">Confidence</div><div class="m-value">${(d.confidence_score || 0).toFixed(1)}%</div></div>
+    <div class="metric"><div class="m-label">Evidence</div><div class="m-value">${escapeHtml(d.crag_grade || "—")}</div></div>
     <div class="metric"><div class="m-label">BM25 / Vector</div><div class="m-value" style="font-size:14px">${d.bm25_hits ?? "—"} / ${d.vector_hits ?? "—"}</div></div>
     <div class="metric"><div class="m-label">In Index</div><div class="m-value">${d.chunks_in_index ?? "—"}</div></div>
   </div>`;
-  html += `<div class="status-line" style="padding:0 2px 8px">intent: ${escapeHtml(d.intent || "—")} · small_doc: ${d.small_doc ? "yes" : "no"} · CRAG: ${escapeHtml(d.crag_grade || "—")} · retries: ${d.retries ?? 0} · verifier: ${escapeHtml(d.verifier_result || "—")} · ${d.timings_ms?.total_ms ?? "—"} ms<br>normalized: ${escapeHtml(d.normalized_question || "")}${d.fuzzy_matches && d.fuzzy_matches.length ? " · fuzzy: " + escapeHtml(d.fuzzy_matches.join(", ")) : ""}</div>`;
+  html += `<div class="status-line" style="padding:0 2px 8px">intent: ${escapeHtml(d.intent || "—")} · verifier: ${escapeHtml(d.verifier_result || "—")} · ${d.timings_ms?.total_ms ?? "—"} ms<br>normalized: ${escapeHtml(d.normalized_question || "")}${d.fuzzy_matches && d.fuzzy_matches.length ? " · fuzzy: " + escapeHtml(d.fuzzy_matches.join(", ")) : ""}</div>`;
   if (d.rewrites && d.rewrites.length) html += `<div class="section-title">Rewrites</div>` + d.rewrites.map((q) => `<div class="chunk ambiguous"><div class="c-body">${escapeHtml(q)}</div></div>`).join("");
   const chunks = d.chunks || [];
   if (chunks.length) {
     html += `<div class="section-title">Final Context Chunks</div>`;
     chunks.forEach((c, i) => {
       const label = c.grade?.label || c.grade || "Unknown"; const reason = c.grade?.explanation || "";
-      html += `<div class="chunk ${gradeClass(label)}"><div class="c-head"><span>Rank ${i + 1} · ${escapeHtml(label)}</span><span class="c-score">Score ${(c.score || 0).toFixed(4)} · p.${escapeHtml(c.page)}</span></div><div class="c-score" style="margin-bottom:6px">${escapeHtml(c.source || "")}</div>${reason ? `<div class="c-reason">${escapeHtml(reason)}</div>` : ""}<div class="c-body">${escapeHtml(c.content || "")}</div></div>`;
+      html += `<div class="chunk ${gradeClass(label)}"><div class="c-head"><span>Rank ${i + 1} · ${escapeHtml(label)}</span><span class="c-score">p.${escapeHtml(c.page)}</span></div><div class="c-score" style="margin-bottom:6px">${escapeHtml(c.source || "")}</div>${reason ? `<div class="c-reason">${escapeHtml(reason)}</div>` : ""}<div class="c-body">${escapeHtml(c.content || "")}</div></div>`;
     });
   } else html += `<div class="insp-empty">No chunks retrieved.</div>`;
   inspectorBody.innerHTML = html;
@@ -475,7 +473,12 @@ function openInspector() { const last = currentChat()?.messages.slice().reverse(
 function closeInspector() { inspectorPanel.classList.remove("open"); inspectorPanel.setAttribute("aria-hidden", "true"); overlay.classList.remove("show"); setTimeout(() => overlay.classList.add("hidden"), 200); }
 
 /* ---------------- Status / theme / layout ---------------- */
-async function refreshStatus() { try { const d = await api("api/status").then((r) => r.json()); if (d.documents_loaded) { kbChip.textContent = "Knowledge base: Ready"; kbChip.className = "kb-chip ready"; } else { kbChip.textContent = "Knowledge base: Empty"; kbChip.className = "kb-chip empty"; } const m = d.model || "openai/gpt-oss-20b"; modelName.textContent = m; modelChip.textContent = m; } catch {} }
+function refreshStatus() {
+  const ready = chats.some(hasReadyDoc);
+  kbChip.textContent = ready ? "Knowledge base: Ready" : "Knowledge base: Empty";
+  kbChip.className = ready ? "kb-chip ready" : "kb-chip empty";
+  modelChip.textContent = "PDF only";
+}
 function applyTheme(t) { document.documentElement.setAttribute("data-theme", t); theme = t; save(LS.theme, t); }
 function applyLayout() { app.classList.toggle("side-right", settings.sidebarSide === "right"); app.classList.toggle("sb-collapsed", !!settings.collapsed); app.style.setProperty("--sb-width", clampW(settings.sidebarWidth || DEF_SB) + "px"); }
 
@@ -494,7 +497,7 @@ $("themeBtn").addEventListener("click", () => applyTheme(document.documentElemen
 $("modalCancel").addEventListener("click", closeModal);
 $("modalConfirm").addEventListener("click", () => { const fn = pendingConfirm; closeModal(); if (fn) fn(); });
 modal.addEventListener("click", (e) => { if (e.target === modal) closeModal(); });
-chatForm.addEventListener("submit", (e) => { e.preventDefault(); const t = chatInput.value.trim(); if (!t || busy) return; chatInput.value = ""; chatInput.style.height = "auto"; sendMessage(t); });
+chatForm.addEventListener("submit", (e) => { e.preventDefault(); const t = chatInput.value.trim(); if (!t || busy || recording) return; chatInput.value = ""; chatInput.style.height = "auto"; sendMessage(t); });
 chatInput.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey && !chatInput.disabled) { e.preventDefault(); chatForm.requestSubmit(); } });
 chatInput.addEventListener("input", () => { chatInput.style.height = "auto"; chatInput.style.height = Math.min(chatInput.scrollHeight, 220) + "px"; });
 document.addEventListener("keydown", (e) => {
@@ -508,10 +511,11 @@ document.addEventListener("keydown", (e) => {
 /* ---------------- Account ---------------- */
 const channel = "BroadcastChannel" in window ? new BroadcastChannel("rf-session") : null;
 function leaveWorkspace() {
+  cancelVoice();
   stopSpeech();
   abortStream();
   document.body.replaceChildren();
-  location.replace("/");
+  location.replace(location.pathname);
 }
 if (channel) channel.onmessage = leaveWorkspace;
 $("logout").addEventListener("click", async () => {
@@ -533,13 +537,14 @@ async function checkSession() {
 window.addEventListener("pageshow", (e) => { if (e.persisted) leaveWorkspace(); });
 window.addEventListener("pagehide", () => { stopSpeech(); app.classList.add("hidden"); });
 async function init() {
-  const me = await (await api("/api/me")).json();
+  const response = await api("/api/history");
+  if (!response.ok) throw new Error();
+  const me = await response.json();
+  modelName.textContent = me.model;
   csrf = me.csrf;
   $("accountEmail").textContent = $("accountEmail").title = me.email;
   $("avatar").textContent = me.email[0].toUpperCase();
-  const response = await api("/api/history");
-  if (!response.ok) throw new Error();
-  chats = (await response.json()).chats;
+  chats = me.chats;
   if (!chats.length) chats.push(newChatObj());
   currentId = chats[0].id;
   applyTheme(theme); applyLayout(); initResizer();
@@ -550,4 +555,4 @@ async function init() {
   document.addEventListener("visibilitychange", checkSession);
   setInterval(checkSession, 60000);
 }
-init().catch(() => { $("startup").textContent = "Could not load your history. Refresh the page to retry."; });
+document.addEventListener("DOMContentLoaded", () => init().catch(() => { $("startup").textContent = "Could not load your history. Refresh the page to retry."; }));

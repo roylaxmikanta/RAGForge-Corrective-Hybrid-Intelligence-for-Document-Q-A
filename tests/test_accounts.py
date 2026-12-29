@@ -18,7 +18,7 @@ HOST = "demo.hf.space"
 BASE = "https://" + HOST
 
 
-def answer(chat_id, question, store, history):
+def answer(chat_id, question, store, history, language=None):
     yield {"type": "token", "content": "One answer"}
     yield {"type": "result", "route": "documents", "sources": []}
     yield {"type": "done"}

@@ -2,7 +2,7 @@
 <html lang="en" data-theme="dark">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <title>RAGForge — Corrective Hybrid RAG</title>
   <link rel="stylesheet" href="static/styles.css" />
 </head>
@@ -87,7 +87,7 @@
         <div class="empty-state" id="emptyState">
           <div class="sparkle">✦</div>
           <h1>Ask anything about your documents</h1>
-          <p class="empty-sub">Add PDFs to start a chat, then ask questions.</p>
+          <p class="empty-sub">Upload a PDF, then type or tap the microphone.</p>
           <div class="empty-drop" id="emptyDrop">
             <span class="ed-icon">📄</span>
             <span class="ed-title">Upload a PDF to start a chat</span>
@@ -106,13 +106,36 @@
               <svg viewBox="0 0 24 24" width="20" height="20"><path d="M12 5v14M5 12h14" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
             </button>
             <div class="composer-right">
-              <span class="model-chip" id="modelChip">openai/gpt-oss-20b</span>
+              <span class="model-chip" id="modelChip"></span>
+              <select id="voiceLanguage" aria-label="Question and reply language" title="Language for dictation and answers">
+                <option value="auto">Auto</option>
+                <option value="bn">বাংলা</option>
+                <option value="hi">हिन्दी</option>
+                <option value="en">English</option>
+                <option value="ta">தமிழ்</option>
+                <option value="te">తెలుగు</option>
+                <option value="ur">اردو</option>
+                <option value="gu">ગુજરાતી</option>
+                <option value="mr">मराठी</option>
+                <option value="fr">Français</option>
+                <option value="es">Español</option>
+                <option value="de">Deutsch</option>
+                <option value="ar">العربية</option>
+                <option value="pt">Português</option>
+                <option value="zh">中文</option>
+                <option value="ja">日本語</option>
+                <option value="ko">한국어</option>
+              </select>
+              <label class="playback" title="Automatically read replies to voice questions"><input type="checkbox" id="voicePlayback" checked> Read back</label>
+              <button type="button" id="micBtn" class="voice-btn" title="Ask by voice" aria-label="Ask by voice" aria-pressed="false" disabled>
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="2"><rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 11v1a7 7 0 0 0 14 0v-1M12 19v3"/></svg>
+              </button>
               <button type="submit" class="send-btn" id="sendBtn" aria-label="Send">
                 <svg viewBox="0 0 24 24" width="18" height="18"><path d="M12 19V5M6 11l6-6 6 6" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
               </button>
             </div>
           </div>
-          <div class="status-line" id="statusLine"></div>
+          <div class="status-line" id="statusLine" role="status" aria-live="polite"></div>
         </form>
       </div>
 
@@ -158,6 +181,7 @@
     <div class="overlay hidden" id="overlay"></div>
   </div>
 
-  <script src="static/app.js"></script>
+  <script src="/static/app.js" defer></script>
+  <script src="/static/voice.js" defer></script>
 </body>
 </html>

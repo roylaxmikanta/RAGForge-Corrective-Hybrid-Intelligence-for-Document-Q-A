@@ -5,5 +5,5 @@ if (reason) {
     ? "Verify your email on Hugging Face and allow email access, then try again."
     : "Sign-in was interrupted or expired. Please try again.";
   error.hidden = false;
-  history.replaceState(null, "", "/");
+  history.replaceState(null, "", location.pathname);
 }

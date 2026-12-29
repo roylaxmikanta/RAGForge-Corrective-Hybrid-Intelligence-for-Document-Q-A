@@ -1,0 +1,25 @@
+body { overscroll-behavior: none; }
+.app { margin: auto; max-width: 1100px; }
+.login-card .logo { display: flex; align-items: center; }
+.login-card .install { margin-left: auto; padding: 8px 10px; border-radius: 10px; background: var(--accent-soft); }
+.mobile-dock { display: flex; justify-content: space-evenly; padding: 2px 5px max(6px,env(safe-area-inset-bottom)); background: var(--sidebar); border-top: 1px solid var(--border); }
+.mobile-dock button, .install, dialog button {
+  border: 0; background: transparent; color: var(--text); font-size: 14px;
+  min-height: 46px; cursor: pointer; padding: 6px 10px; font-weight: 600;
+}
+.mobile-dock button:active { background: var(--accent-soft); border-radius: 12px; }
+.mobile-dock .install, .install { color: var(--accent); }
+dialog { color: var(--text); background: var(--input); border: 1px solid var(--border);
+  border-radius: 24px; padding: 24px; max-width: min(350px,90vw); }
+dialog h2 { font: 26px var(--serif); margin: 0; }
+dialog::backdrop { background: #0009; }
+dialog button { color: var(--accent); width: 100%; }
+.topbar { padding-top: max(12px,env(safe-area-inset-top)); }
+.main .composer-wrap, .main.is-empty .composer-wrap { padding-bottom: 10px; }
+.empty-state { padding-top: clamp(10px, 4vh, 42px); }
+.empty-state h1 { margin-top: 8px; }
+.empty-state .sparkle { font-size: 36px; }
+.empty-drop { padding: 26px 14px; border-radius: 20px; background: var(--accent-soft); }
+.empty-drop .ed-icon { color: var(--accent); line-height: 1; }
+.mobile-dock button, .send-btn, .voice-btn, .attach-btn { min-width: 42px; min-height: 42px; }
+@media (max-height: 620px) { .mobile-dock, .sparkle { display: none; } }

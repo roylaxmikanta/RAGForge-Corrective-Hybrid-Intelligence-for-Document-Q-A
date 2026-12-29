@@ -16,15 +16,17 @@ import os
 import json
 import logging
 import tempfile
+from pathlib import Path
 
 from fastapi import FastAPI, UploadFile, File, HTTPException, Request
-from fastapi.responses import StreamingResponse, FileResponse
+from fastapi.responses import StreamingResponse, FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
 from v2.hosting import auth, chat_key, protect
 from v2.state import open_state
+from v2.voice import voice
 from v2.pipeline import run_chat
 from config import GROQ_LLM_MODEL
 from rag.llm import LOCAL_MODEL
@@ -40,6 +42,7 @@ app = FastAPI(title="RAGForge v2", version="2.2.0", debug=False,
               openapi_url=None, redirect_slashes=False)
 app.middleware("http")(protect)
 app.include_router(auth)
+app.include_router(voice)
 
 
 class Changes(BaseModel):
@@ -51,6 +54,7 @@ class Changes(BaseModel):
 
 class AskRequest(BaseModel):
     question: str = Field(max_length=8192)
+    language: str | None = Field(None, pattern=r"^[a-z]{2}$")
     regenerate_id: str | None = Field(None, max_length=64)
 
 
@@ -68,9 +72,9 @@ def _sse(payload: dict) -> str:
     return f"data: {json.dumps(payload)}\n\n"
 
 
-def _ask_stream(key, chat_id, question, store, history, answer_id):
+def _ask_stream(key, chat_id, question, store, history, answer_id, language):
     parts = []
-    for ev in run_chat(chat_id, question, store, history):
+    for ev in run_chat(chat_id, question, store, history, language):
         if ev["type"] == "token":
             parts.append(ev["content"])
         elif ev["type"] == "result":
@@ -89,6 +93,19 @@ def index(request: Request):
     return FileResponse(os.path.join(STATIC_DIR, name))
 
 
+@app.get("/mobile", response_class=HTMLResponse)
+def mobile(request: Request):
+    name = "index.html" if request.state.user else "login.html"
+    html = (Path(STATIC_DIR) / name).read_text(encoding="utf-8")
+    head = (Path(STATIC_DIR) / "mobile-head.html").read_text(encoding="utf-8")
+    return html.replace("</head>", head + "</head>").replace('href="/auth/login"', 'href="/auth/login?mobile=1"')
+
+
+@app.get("/mobile-sw.js")
+def mobile_worker():
+    return FileResponse(Path(STATIC_DIR) / "mobile-sw.js", media_type="text/javascript")
+
+
 @app.get("/healthz")
 def health():
     return {"app": "RAGForge", "login_required": True}
@@ -96,7 +113,9 @@ def health():
 
 @app.get("/api/history")
 def history(request: Request):
-    return {"chats": state.history(request.state.user.owner)}
+    user = request.state.user
+    return {"chats": state.history(user.owner), "email": user.email, "csrf": user.csrf,
+            "model": LOCAL_MODEL or GROQ_LLM_MODEL}
 
 
 @app.patch("/chats/{chat_id}")
@@ -166,7 +185,7 @@ def ask(request: Request, chat_id: str, req: AskRequest):
     key = chat_key(request, chat_id)
     snapshot = state.begin(key, chat_id, req.question, req.regenerate_id)
     return StreamingResponse(
-        _ask_stream(key, chat_id, req.question, *snapshot),
+        _ask_stream(key, chat_id, req.question, *snapshot, req.language),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "Connection": "keep-alive", "X-Accel-Buffering": "no"},
     )

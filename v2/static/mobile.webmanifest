@@ -1,0 +1,15 @@
+{
+  "id": "/mobile",
+  "start_url": "/mobile",
+  "scope": "/",
+  "name": "RAGForge Mobile",
+  "short_name": "RAGForge",
+  "description": "Ask your PDFs by voice and hear answers with page references.",
+  "display": "standalone",
+  "background_color": "#22211f",
+  "theme_color": "#22211f",
+  "icons": [
+    {"src": "/static/icon-192.png", "sizes":"192x192", "type":"image/png"},
+    {"src": "/static/icon-512.png", "sizes":"512x512", "type":"image/png","purpose":"any maskable"}
+  ]
+}

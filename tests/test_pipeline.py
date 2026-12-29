@@ -3,7 +3,7 @@
 Usage:
     python tests/test_pipeline.py <tiny.pdf> [second.pdf]
 
-Requires the v2 server running (default http://127.0.0.1:8080) with GROQ_API_KEY set.
+Requires the loopback test server.
 Prints PASS/FAIL per case.
 """
 
@@ -16,7 +16,7 @@ import urllib.error
 import http.cookiejar
 from urllib.parse import urlsplit, parse_qs
 
-BASE = os.environ.get("RAGFORGE_URL", "http://127.0.0.1:8080")
+BASE = os.environ.get("RAGFORGE_URL", "http://127.0.0.1:18751")
 BASE = BASE.rstrip("/")
 client = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
 client.addheaders = [("ngrok-skip-browser-warning", "1")]
@@ -83,13 +83,13 @@ def main():
     check("2 summary variants -> Summary", ok2)
 
     r = ask(a, "what are the responsibilities?")
-    check("3 responsibilities -> Documents", r["route"] in ("documents", "documents_no_match") and len(r["sources"]) >= 1, f"route={r['route']} src={names(r)}")
+    check("3 responsibilities -> Documents", r["route"] == "documents" and len(r["sources"]) >= 1, f"route={r['route']} src={names(r)}")
 
     r = ask(a, "explan this document")
     check("4 typo explain -> Summary", r["route"] == "summary", f"route={r['route']}")
 
     r = ask(a, "what is the capital of France?")
-    check("5 unrelated -> General Knowledge + note", r["route"] == "general_knowledge" and "couldn't find" in r["text"].lower(), f"route={r['route']}")
+    check("5 unrelated -> abstain", r["route"] == "documents_no_match" and not r["sources"] and "Paris" not in r["text"], f"route={r['route']}")
 
     if second:
         upload(b, tiny); upload(b, second)
@@ -99,7 +99,7 @@ def main():
         check("6 two PDFs -> Summary per file", True, "skipped (no second pdf)")
 
     r = ask(e, "summarize my pdf")
-    check("7 no docs -> General Knowledge", r["route"] == "general_knowledge", f"route={r['route']}")
+    check("7 no docs -> request upload", r["route"] == "documents_no_match" and "Upload" in r["text"], f"route={r['route']}")
 
     for c in (a, b, e): delete_chat(c)
     ok = sum(R); print(f"\n{ok}/{len(R)} passed")

@@ -33,15 +33,30 @@ class ChatStore:
 
     def __init__(self, record):
         self.documents = record["documents"]
-        chunks = [Document(**chunk) for chunk in record["chunks"]]
-        self.vector_store = FAISS.from_documents(chunks, get_embeddings()) if chunks else None
-        self.bm25_index = BM25Index(chunks) if chunks else None
+        self._chunks = [Document(**chunk) for chunk in record["chunks"]]
+        self._vector_store = None
+        self._bm25 = None
+        self._index_lock = threading.Lock()
+
+    @property
+    def vector_store(self):
+        with self._index_lock:
+            if self._chunks and self._vector_store is None:
+                self._vector_store = FAISS.from_documents(self._chunks, get_embeddings())
+            return self._vector_store
+
+    @property
+    def bm25_index(self):
+        with self._index_lock:
+            if self._chunks and self._bm25 is None:
+                self._bm25 = BM25Index(self._chunks)
+            return self._bm25
 
     def has_documents(self):
-        return self.vector_store is not None
+        return bool(self._chunks)
 
     def all_docs(self):
-        return list(self.vector_store.docstore._dict.values()) if self.vector_store else []
+        return self._chunks
 
 
 class AppState:

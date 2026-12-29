@@ -46,7 +46,7 @@ def exercise(browser, mobile):
     page.on("pageerror", lambda exc: errors.append(str(exc)))
     page.set_default_timeout(30000)
     try:
-        visit(page, SITE, "#signIn")
+        visit(page, SITE + ("mobile" if mobile else ""), "#signIn")
         assert not page.locator("#chatForm").count()
         page.screenshot(path=str(OUTPUT / (label + "-login.png")))
         if PUBLIC:
@@ -60,10 +60,14 @@ def exercise(browser, mobile):
             response = route.fetch(max_redirects=0)
             query = parse_qs(urlsplit(response.headers["location"]).query)
             route.fulfill(response=response, headers={**response.headers, "location": SITE + "auth/callback?code=test&state=" + query["state"][0]})
-        page.route(SITE + "auth/login", authorize)
+        page.route(SITE + "auth/login**", authorize)
         page.locator("#signIn").click()
         expect(page.locator("#accountEmail")).to_have_text("demo@example.org")
 
+        if mobile:
+            assert page.url.endswith("/mobile")
+            expect(page.locator(".mobile-dock")).to_be_visible()
+            assert page.locator("link[rel=manifest]").count() == 1
         expect(page.locator("#emptyDrop")).to_be_visible()
         expect(page.locator("#chatInput")).to_be_disabled()
         expect(page.locator("#themeBtn")).to_be_visible()
@@ -93,7 +97,7 @@ def exercise(browser, mobile):
         assert events[-1]["type"] == "done", events[-1].get("message")
         assert sum(e["type"] == "token" for e in events) >= 1
         result = next(e for e in events if e["type"] == "result")
-        assert result["route"] == "documents" and len(result["sources"]) == 2
+        assert result["route"] == "documents" and [s["file_name"] for s in result["sources"]] == ["harbor.pdf"]
         expect(page.locator(".msg-content").last).to_contain_text(CODE)
         expect(page.locator("#chatInput")).to_be_enabled()
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
