@@ -21,7 +21,7 @@ def publish(repo):
     ops = [CommitOperationAdd(path_in_repo=f, path_or_fileobj=f) for f in files]
     ops.append(CommitOperationAdd(path_in_repo="README.md", path_or_fileobj="deploy/space.md"))
     return api.create_commit(repo_id=repo, repo_type="space", operations=ops,
-                             parent_commit=info.sha, commit_message="Publish RAGForge privacy controls and accessibility updates")
+                             parent_commit=info.sha, commit_message="Publish RAGForge web and mobile runtime")
 
 
 if __name__ == "__main__":

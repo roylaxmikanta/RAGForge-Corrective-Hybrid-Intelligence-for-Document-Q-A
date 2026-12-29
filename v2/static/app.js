@@ -131,33 +131,76 @@ document.addEventListener("click", (e) => { if (searchActive && !searchRow.conta
 
 /* ---------------- Chat list ---------------- */
 function chatMatches(c, f) { if (!f) return true; if (c.title.toLowerCase().includes(f)) return true; return c.messages.some((m) => (m.content || "").toLowerCase().includes(f)); }
+function setText(el, value) {
+  const text = String(value ?? "");
+  if (el.textContent !== text) el.textContent = text;
+}
+function node(tag, cls, text) {
+  const el = document.createElement(tag);
+  if (cls) el.className = cls;
+  if (text != null) el.textContent = text;
+  return el;
+}
+// Only move rows whose position changed. Reuse the rest, including focus and listeners.
+function syncRows(parent, rows) {
+  const wanted = new Set(rows);
+  for (const child of [...parent.children]) if (!wanted.has(child)) child.remove();
+  rows.forEach((row, i) => {
+    if (parent.children[i] !== row) parent.insertBefore(row, parent.children[i] || null);
+  });
+}
+const chatRows = new WeakMap();
+const pinnedLabel = node("div", "chat-group-label", "Pinned");
+const chatsLabel = node("div", "chat-group-label", "Chats");
+const noChats = node("div", "chat-empty");
 function renderChats() {
   const f = searchInput.value.trim().toLowerCase();
-  const real = chats.filter((c) => !isBlank(c));
-  const pinned = real.filter((c) => c.pinned && chatMatches(c, f)).sort((a, b) => (b.updatedAt || b.createdAt) - (a.updatedAt || a.createdAt));
-  const others = real.filter((c) => !c.pinned && chatMatches(c, f)).sort((a, b) => (b.updatedAt || b.createdAt) - (a.updatedAt || a.createdAt));
-  let html = "";
-  if (pinned.length) html += `<div class="chat-group-label">Pinned</div>` + pinned.map(chatItemHtml).join("");
-  if (others.length) html += (pinned.length ? `<div class="chat-group-label">Chats</div>` : "") + others.map(chatItemHtml).join("");
-  if (!real.length) html = `<div class="chat-empty">No conversations yet</div>`;
-  else if (!pinned.length && !others.length) html = `<div class="chat-empty">No matches</div>`;
-  chatListEl.innerHTML = html;
-  chatListEl.querySelectorAll(".chat-item").forEach((el) => {
-    const id = el.dataset.id;
-    el.querySelector(".ci-title").addEventListener("click", () => selectChat(id));
-    el.querySelector(".ci-menu-btn").addEventListener("click", (e) => { e.stopPropagation(); openChatMenu(id, e.currentTarget); });
+  const real = chats.filter(c => !isBlank(c));
+  const matches = real.filter(c => chatMatches(c, f)).sort((a,b) =>
+    Number(!!b.pinned) - Number(!!a.pinned) || (b.updatedAt || b.createdAt) - (a.updatedAt || a.createdAt));
+  const rows = [];
+  if (matches[0]?.pinned) rows.push(pinnedLabel);
+  matches.forEach((c, i) => {
+    if (!c.pinned && matches[i-1]?.pinned) rows.push(chatsLabel);
+    let row = chatRows.get(c);
+    if (!row) {
+      row = node("div", "chat-item");
+      row.dataset.id = c.id;
+      const title = node("button", "ci-title");
+      title.onclick = () => selectChat(c.id);
+      const more = node("button", "ci-menu-btn", "⋯");
+      more.title = "More";
+      more.onclick = e => { e.stopPropagation(); openChatMenu(c.id, more); };
+      row.append(title, node("span", "ci-badge"), more);
+      chatRows.set(c, row);
+    }
+    const [title, count, more] = row.children;
+    const docs = (c.documents || []).filter(d => d.status === "ready");
+    row.classList.toggle("active", currentId === c.id);
+    title.setAttribute("aria-current", String(currentId === c.id));
+    title.hidden = editingId === c.id;
+    if (!title.hidden) row.querySelector("input")?.remove();
+    setText(title, c.title + (c.status === "indexing" ? " (indexing)" : ""));
+    count.hidden = !docs.length;
+    setText(count, docs.length + " PDF" + (docs.length === 1 ? "" : "s"));
+    count.title = docs.map(d => d.name).join(", ");
+    more.setAttribute("aria-label", "Options for " + c.title);
+    rows.push(row);
   });
+  if (!rows.length) {
+    setText(noChats, real.length ? "No matches" : "No conversations yet");
+    rows.push(noChats);
+  }
+  syncRows(chatListEl, rows);
   if (editingId) mountRenameInput(editingId);
   renderTopbar();
 }
-function chatItemHtml(c) {
-  const n = (c.documents || []).filter((d) => d.status === "ready").length;
-  const badge = n > 0 ? `<span class="ci-badge" title="${escapeHtml((c.documents || []).map((d) => d.name).join(", "))}">📄 ${n}</span>` : "";
-  const active = c.id === currentId ? " active" : "";
-  const status = c.status === "indexing" ? " ⏳" : "";
-  return `<div class="chat-item${active}" data-id="${c.id}"><button class="ci-title" type="button">${escapeHtml(c.title)}${status}</button>${badge}<button class="ci-menu-btn" aria-label="Options for ${escapeHtml(c.title)}" title="More">⋯</button></div>`;
+function selectChat(id) {
+  closeChatMenu(); hideMobileSidebar();
+  if (id === currentId) return;
+  pendingRetry = null; setStatus(""); cancelVoice(); abortStream(); stopSpeech();
+  currentId = id; persist(); renderChats(); renderMessages();
 }
-function selectChat(id) { pendingRetry = null; setStatus(""); cancelVoice(); if (busy) abortStream(); stopSpeech(); currentId = id; persist(); renderChats(); renderMessages(); closeChatMenu(); hideMobileSidebar(); }
 function hideMobileSidebar() {
   if (mobile.matches) { settings.collapsed = true; applyLayout(); $("expandBtn").focus(); }
 }
@@ -175,9 +218,9 @@ function newChat() {
 
 /* ---------------- Rename ---------------- */
 function mountRenameInput(id) {
-  const el = chatListEl.querySelector(`.chat-item[data-id="${id}"]`); if (!el) return;
-  const titleEl = el.querySelector(".ci-title"); const c = chats.find((x) => x.id === id);
-  const input = document.createElement("input"); input.className = "ci-title-input"; input.maxLength = 255; input.value = c.title; titleEl.replaceWith(input); input.focus(); input.select();
+  const el = chatRows.get(chats.find(x => x.id === id)); if (!el || el.querySelector("input")) return;
+  const c = chats.find((x) => x.id === id);
+  const input = document.createElement("input"); input.className = "ci-title-input"; input.maxLength = 255; input.value = c.title; el.append(input); input.focus(); input.select();
   const commit = () => {
     if (editingId !== id) return; // Enter and Escape can also fire blur during the redraw.
     c.title = input.value.trim() || "New chat"; editingId = null; patchChat(id, { title: c.title }); renderChats();
@@ -216,7 +259,7 @@ async function deleteDoc(chatId, doc) {
   toast("Document removed. Existing messages and sources remain.");
   c.documents = c.documents.filter((d) => d !== doc);
   if (!c.documents.length) { c.status = "empty"; setStatus("Upload a PDF to continue"); }
-  persist(); renderChats(); renderMessages(); renderTopbar(); refreshStatus();
+  persist(); renderChats(); renderMessages(); refreshStatus();
   if (!docPopover.classList.contains("hidden")) renderPopover();
 }
 
@@ -268,32 +311,42 @@ async function uploadFiles(files) {
     target.status = "error";
     showRetry(chatId, arr, "Upload failed. " + err.message);
   } finally {
-    persist(); renderChats(); renderMessages(); renderTopbar(); refreshStatus(); updateComposer(); scrollChatsTop();
+    persist(); renderChats(); renderMessages(); refreshStatus(); scrollChatsTop();
+    if (!docPopover.classList.contains("hidden")) renderPopover();
   }
 }
 
 /* ---------------- Top bar + popover ---------------- */
 function renderTopbar() {
   const c = currentChat();
-  topbarTitle.textContent = "RAGForge";
-  tbChatName.textContent = c && c.title !== "New chat" ? c.title : "";
-  const n = c ? (c.documents || []).filter((d) => d.status === "ready").length : 0;
-  if (c && c.status === "indexing") { docChip.textContent = "⏳ Indexing..."; docChip.classList.add("has-docs"); }
-  else if (n > 0) { docChip.textContent = `📄 ${n} document${n > 1 ? "s" : ""}`; docChip.classList.add("has-docs"); }
-  else { docChip.textContent = "Add a PDF"; docChip.classList.remove("has-docs"); }
+  setText(tbChatName, c && c.title !== "New chat" ? c.title : "");
+  const n = (c?.documents || []).filter(d => d.status === "ready").length;
+  const indexing = c?.status === "indexing";
+  setText(docChip, indexing ? "Indexing…" : n ? n + (n > 1 ? " documents" : " document") : "Add a PDF");
+  docChip.classList.toggle("has-docs", indexing || n > 0);
 }
+const docRows = new WeakMap();
+const addPdf = node("button", "pp-add", "+ Add document");
+addPdf.id = "ppAdd";
+addPdf.onclick = () => { closePopover(); fileInput.click(); };
+const docHeading = node("h4", "", "Documents in this chat");
+const noDocs = node("div", "pp-empty", "No documents yet. Upload a PDF to start.");
 function renderPopover() {
-  const c = currentChat(); const docs = c ? c.documents : [];
-  let html = `<h4>Documents in this chat</h4>`;
-  if (!docs.length) html += `<div class="pp-empty">No documents yet. Upload a PDF to start.</div>`;
-  else for (const d of docs) {
-    const sub = d.status === "error" ? (d.message || "error") : d.status === "pending" ? "indexing..." : [fmtSize(d.size), d.pages ? d.pages + (d.pages === 1 ? " page" : " pages") : ""].filter(Boolean).join(" · ");
-    html += `<div class="pp-item"><span class="pp-icon">📄</span><div class="pp-meta"><div class="pp-name">${escapeHtml(d.name)}</div><div class="pp-sub">${escapeHtml(sub)}</div></div><button class="pp-del" aria-label="Remove ${escapeHtml(d.name)}" data-doc="${escapeHtml(d.doc_id)}" title="Delete">✕</button></div>`;
-  }
-  html += `<button class="pp-add" id="ppAdd">+ Add document</button>`;
-  docPopover.innerHTML = html;
-  docPopover.querySelectorAll(".pp-del").forEach((b) => b.addEventListener("click", () => { const d = c.documents.find((x) => x.doc_id === b.dataset.doc); if (d) askDeleteDoc(c.id, d); }));
-  $("ppAdd").addEventListener("click", () => { closePopover(); fileInput.click(); });
+  const c = currentChat(), docs = c?.documents || [];
+  const rows = docs.map(d => {
+    if (docRows.has(d)) return docRows.get(d);
+    const sub = d.status === "pending" ? "Indexing…" : [fmtSize(d.size), d.pages ? d.pages + (d.pages === 1 ? " page" : " pages") : ""].filter(Boolean).join(" · ");
+    const row = node("div", "pp-item"), meta = node("div", "pp-meta");
+    meta.append(node("div", "pp-name", d.name), node("div", "pp-sub", sub));
+    const remove = node("button", "pp-del", "✕");
+    remove.setAttribute("aria-label", "Remove " + d.name);
+    remove.disabled = d.status === "pending";
+    remove.onclick = () => askDeleteDoc(c.id, d);
+    row.append(meta, remove);
+    docRows.set(d, row);
+    return row;
+  });
+  syncRows(docPopover, [docHeading, ...(rows.length ? rows : [noDocs]), addPdf]);
 }
 function openPopover() { renderPopover(); docPopover.classList.remove("hidden"); docChip.classList.add("open"); const r = docChip.getBoundingClientRect(); const w = docPopover.offsetWidth, h = docPopover.offsetHeight; let left = r.left, top = r.bottom + 8; if (left + w > innerWidth - 8) left = innerWidth - w - 8; if (left < 8) left = 8; if (top + h > innerHeight - 8) top = r.top - h - 8; docPopover.style.left = left + "px"; docPopover.style.top = top + "px"; docPopover.querySelector("button")?.focus(); setTimeout(() => document.addEventListener("click", outsidePopover), 0); }
 function outsidePopover(e) { if (!docPopover.contains(e.target) && e.target !== docChip) closePopover(); }
@@ -318,49 +371,87 @@ function updateComposer() {
   mic.disabled = blocked || (!!recording && recording.recorder?.state !== "recording");
   chatInput.placeholder = !ready ? "Upload a document to start asking questions" : "Ask a question about your PDF";
 }
-function renderMessages() {
-  const c = currentChat(); messagesEl.innerHTML = "";
-  const msgs = c ? c.messages : [];
-  const ready = hasReadyDoc(c);
-  const showEmpty = msgs.length === 0 && !ready && !(c && c.status === "indexing");
-  emptyState.style.display = showEmpty ? "block" : "none";
-  main.classList.toggle("is-empty", !ready && msgs.length === 0);
-  if (msgs.length) msgs.forEach((m, i) => messagesEl.appendChild(buildMessageEl(m, i)));
-  updateComposer();
-  if (msgs.length) chatScroll.scrollTop = chatScroll.scrollHeight;
+let visibleChat = null;
+function nearEnd() {
+  return chatScroll.scrollHeight - chatScroll.clientHeight - chatScroll.scrollTop < 60;
 }
-
-function buildMessageEl(m, idx) {
-  if (m.role === "user") { const w = document.createElement("div"); w.className = "msg user"; const b = document.createElement("div"); b.className = "bubble"; b.textContent = m.content; w.appendChild(b); return w; }
-  const w = document.createElement("div"); w.className = "msg assistant";
-  const route = m.route || (m.is_fallback ? "general_knowledge" : "documents");
-  if ((m.content || m.pending) && m.route !== undefined) {
-    const badge = document.createElement("div");
-    const gen = route === "general_knowledge";
-    const noMatch = route === "documents_no_match";
-    badge.className = "badge " + (gen ? "fallback" : "rag");
-
-    badge.textContent = route === "summary" ? `Highlights`
-      : route === "follow_up" ? "💬 Follow-up"
-      : gen ? "🟡 General Knowledge"
-      : noMatch ? "📄 Documents (no match)"
-      : `${m.translated ? "Translated answer" : "From your PDF"}`;
-    w.appendChild(badge);
+function renderMessages() {
+  const c = currentChat(), msgs = c?.messages || [];
+  const changed = visibleChat !== c;
+  const follow = changed || msgs.length > messagesEl.children.length || nearEnd();
+  visibleChat = c;
+  const ready = hasReadyDoc(c);
+  const showEmpty = !msgs.length && !ready && c?.status !== "indexing";
+  emptyState.style.display = showEmpty ? "block" : "none";
+  main.classList.toggle("is-empty", !ready && !msgs.length);
+  // Positions are stable: an answer can be regenerated, but messages never reorder.
+  while (messagesEl.children.length > msgs.length) messagesEl.lastElementChild.remove();
+  msgs.forEach((m, i) => {
+    let row = messagesEl.children[i];
+    if (!row || !row.classList.contains(m.role)) {
+      const next = node("div", "msg " + m.role);
+      if (row) row.replaceWith(next);
+      else messagesEl.append(next);
+      row = next;
+      if (m.role === "user") row.append(node("div", "bubble"));
+      else row.append(node("div", "badge"), node("div", "msg-content"));
+    }
+    if (row.message === m && row.pending === !!m.pending) return;
+    row.message = m;
+    row.pending = !!m.pending;
+    if (m.role === "user") setText(row.firstElementChild, m.content);
+    else updateAnswer(row, m, i);
+  });
+  updateComposer();
+  if (msgs.length && follow) chatScroll.scrollTop = chatScroll.scrollHeight;
+}
+function updateAnswer(row, m, idx) {
+  const [badge, content] = row.children;
+  row.setAttribute("aria-busy", String(!!m.pending));
+  // Preserve the previous answer, source positions and buttons during regeneration.
+  if (m.pending && m.updating && row.querySelector(".msg-actions") && row.dataset.chatId === currentId) {
+    setText(badge, "Updating answer…");
+    row.querySelectorAll("button").forEach(b => b.disabled = true);
+    return;
   }
-  const content = document.createElement("div"); content.className = "msg-content";
-  if (m.pending && !m.content) content.innerHTML = `<div class="typing"><span></span><span></span><span></span></div>`;
-  else { content.innerHTML = renderMarkdown(m.content); if (m.pending) content.classList.add("cursor"); }
-  w.appendChild(content);
-  if (m.sources && m.sources.length) w.appendChild(buildSources(m.sources));
-  if (!m.pending) w.appendChild(buildActions(m, idx));
-  return w;
+  row.dataset.chatId = currentId;
+  const titles = {summary:"Highlights", follow_up:"Follow-up", general_knowledge:"General knowledge", documents_no_match:"No matching passage"};
+  const route = m.route || (m.is_fallback ? "general_knowledge" : "documents");
+  badge.hidden = !m.pending && !m.route;
+  setText(badge, m.pending ? "Searching your PDF…" : titles[route] || (m.translated ? "Translated answer" : "From your PDF"));
+  content.classList.remove("cursor");
+  if (m.pending) {
+    content.innerHTML = '<div class="typing"><span></span><span></span><span></span></div>';
+  } else {
+    content.innerHTML = renderMarkdown(m.content);
+    if (m.updating) transitionText(content);
+  }
+  row.querySelector(".sources")?.remove();
+  row.querySelector(".msg-actions")?.remove();
+  if (m.sources?.length) row.append(buildSources(m.sources));
+  if (!m.pending) row.append(buildActions(m, idx));
+}
+function appendToken(idx, text) {
+  const content = messagesEl.children[idx]?.querySelector(".msg-content");
+  if (!content) return;
+  const follow = nearEnd();
+  if (!content.classList.contains("cursor")) {
+    content.replaceChildren(document.createTextNode(""));
+    content.classList.add("cursor");
+  }
+  content.firstChild.appendData(text);
+  if (follow) chatScroll.scrollTop = chatScroll.scrollHeight;
+}
+function transitionText(target) {
+  if (matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+  target.animate([{opacity:0.4},{opacity:1}], {duration:160, easing:"ease-out"});
 }
 function buildSources(sources) {
   const box = document.createElement("div"); box.className = "sources";
   sources.forEach((s) => {
     const name = String(s.file_name || s.source || "document").split(/[\\/]/).pop().replace(/^temp_/, "");
-    const chip = document.createElement("button"); chip.className = "cite-chip"; chip.textContent = `📄 ${name} · p.${s.page}`;
-    const pop = document.createElement("div"); pop.className = "cite-pop hidden"; pop.innerHTML = `<div class="cp-head">${escapeHtml(name)} — Page ${escapeHtml(s.page)}</div>${escapeHtml(s.content || "")}`;
+    const chip = document.createElement("button"); chip.className = "cite-chip"; chip.textContent = `${name} · p.${s.page}`;
+    const pop = document.createElement("div"); pop.className = "cite-pop hidden"; pop.innerHTML = `<div class="cp-head">${escapeHtml(name)} · Page ${escapeHtml(s.page)}</div>${escapeHtml(s.content || "")}`;
     chip.setAttribute("aria-expanded", "false");
     pop.tabIndex = 0;
     chip.addEventListener("click", () => chip.setAttribute("aria-expanded", String(!pop.classList.toggle("hidden")))); box.appendChild(chip); box.appendChild(pop);
@@ -415,20 +506,25 @@ function showRetry(chatId, files, msg) {
 function scrollChatsTop() { if (sbChats) sbChats.scrollTop = 0; }
 
 async function runAssistant(chat, userText, idx = chat.messages.length) {
-  const oldId = chat.messages[idx]?.id;
+  const previous = chat.messages[idx];
+  const oldId = previous?.id;
   const replyLanguage = oldId ? chat.messages[idx].requested_language : (language.value === "auto" ? detectedLanguage : language.value);
   const readReply = !oldId && !!detectedLanguage;
   detectedLanguage = null;
   const asst = { id: uid(), role: "assistant", content: "", sources: [], route: undefined, confidence: null, debug: null, pending: true };
+  asst.updating = !!previous;
   chat.messages[idx] = asst; setBusy(true); renderMessages();
-  const contentEl = () => messagesEl.children[idx]?.querySelector(".msg-content");
   const myAbort = new AbortController();
   currentAbort = myAbort;
   try {
     await streamAsk(chat.id, userText, oldId, replyLanguage, (ev) => {
+      if (myAbort.signal.aborted || chat.id !== currentId) return;
       if (ev.id) asst.id = ev.id;
       if (ev.type === "status") setStatus(ev.message);
-      else if (ev.type === "token") { asst.content += ev.content; const el = contentEl(); if (el) { el.classList.remove("cursor"); el.innerHTML = renderMarkdown(asst.content); el.classList.add("cursor"); } chatScroll.scrollTop = chatScroll.scrollHeight; }
+      else if (ev.type === "token") {
+        asst.content += ev.content;
+        if (!previous) appendToken(idx, ev.content);
+      }
       else if (ev.type === "result") { asst.language = ev.language; asst.requested_language = ev.requested_language; asst.translated = ev.translated; asst.sources = ev.sources || []; asst.route = ev.route; asst.is_fallback = ev.is_fallback; asst.confidence = ev.confidence; asst.debug = ev.debug; }
       else if (ev.type === "error") asst.content = "⚠️ " + ev.message;
       else if (ev.type === "done") setStatus("");
@@ -437,11 +533,16 @@ async function runAssistant(chat, userText, idx = chat.messages.length) {
     if (!myAbort || !myAbort.signal.aborted) asst.content = "⚠️ " + err.message;
   } finally {
     asst.pending = false; chat.updatedAt = Date.now();
+    if (myAbort.signal.aborted) {
+      if (previous) chat.messages[idx] = previous;
+      else if (!asst.content) asst.content = "Answer interrupted. Regenerate to retry.";
+    }
     if (currentAbort === myAbort) currentAbort = null;
     if (!currentAbort) setBusy(false);
-    persist(); renderChats(); renderMessages();
+    persist(); renderChats();
+    if (chat.id === currentId) renderMessages();
     if (asst.debug && currentId === chat.id && !myAbort.signal.aborted) {
-      renderInspector(asst.debug);
+      if (inspectorPanel.classList.contains("open")) renderInspector();
       if (asst.language !== asst.requested_language) toast("Translation unavailable. Showing the source language.");
       if (readReply && playback.checked && !document.hidden) toggleSpeech(asst, messagesEl.children[idx]?.querySelector(".speak"));
     }
@@ -456,7 +557,7 @@ async function sendMessage(text) {
   chat.messages.push({ id: uid(), role: "user", content: text });
   chat.updatedAt = Date.now();
   if (!chat.title || chat.title === "New chat") chat.title = text.slice(0, 40);
-  persist(); renderChats(); renderMessages();
+  persist(); renderChats();
   await runAssistant(chat, text);
 }
 async function regenerate(idx) {
@@ -469,35 +570,88 @@ async function regenerate(idx) {
 }
 
 /* ---------------- Inspector ---------------- */
-function gradeClass(l) { l = (l || "").toLowerCase(); return l === "correct" ? "correct" : l === "ambiguous" ? "ambiguous" : "removed"; }
-function renderInspector(d) {
-  if (!d) { inspectorBody.innerHTML = `<div class="insp-empty">Ask a question to inspect the full trace.</div>`; return; }
-  const route = d.route || "Document search";
-  let html = `<div class="metrics">
-    <div class="metric"><div class="m-label">Route</div><div class="m-value" style="font-size:14px">${escapeHtml(route)}</div></div>
-    <div class="metric"><div class="m-label">Evidence</div><div class="m-value">${escapeHtml(d.crag_grade || "Not recorded")}</div></div>
-    <div class="metric"><div class="m-label">Method</div><div class="m-value" style="font-size:14px">${escapeHtml(d.retrieval || "Document search")}</div></div>
-    <div class="metric"><div class="m-label">Text passages</div><div class="m-value">${d.chunks_in_index ?? "Unknown"}</div></div>
-  </div>`;
-  html += `<div class="status-line" style="padding:0 2px 8px">intent: ${escapeHtml(d.intent || "Not recorded")} · verifier: ${escapeHtml(d.verifier_result || "Not recorded")} · ${d.timings_ms?.total_ms ?? "unknown"} ms${d.fuzzy_matches && d.fuzzy_matches.length ? " · fuzzy: " + escapeHtml(d.fuzzy_matches.join(", ")) : ""}</div>`;
-  if (d.rewrites && d.rewrites.length) html += `<div class="section-title">Rewrites</div>` + d.rewrites.map((q) => `<div class="chunk ambiguous"><div class="c-body">${escapeHtml(q)}</div></div>`).join("");
-  const chunks = d.chunks || [];
-  if (chunks.length) {
-    html += `<div class="section-title">Source passages</div>`;
-    chunks.forEach((c, i) => {
-      const label = c.grade?.label || c.grade || "Retrieved"; const reason = c.grade?.explanation || "";
-      html += `<div class="chunk ${gradeClass(label)}"><div class="c-head"><span>Rank ${i + 1} · ${escapeHtml(label === "Correct" ? "Retrieved" : label)}</span><span class="c-score">p.${escapeHtml(c.page)}</span></div><div class="c-score" style="margin-bottom:6px">${escapeHtml(c.source || "")}</div>${reason ? `<div class="c-reason">${escapeHtml(reason)}</div>` : ""}<div class="c-body" tabindex="0">${escapeHtml(c.content || "")}</div></div>`;
-    });
-  } else html += `<div class="insp-empty">No chunks retrieved.</div>`;
-  inspectorBody.innerHTML = html;
+let selectedAnswer = null;
+const questionButtons = new WeakMap();
+function reviewAnswer(answer) {
+  if (selectedAnswer === answer) return;
+  selectedAnswer = answer;
+  for (const button of $("inspectQuestions").children) {
+    button.setAttribute("aria-pressed", String(button === questionButtons.get(answer)));
+  }
+  const d = answer.debug || {};
+  const text = $("inspectAnswer");
+  setText(text, answer.content);
+  text.scrollTop = 0;
+  transitionText(text);
+  const values = {
+    traceRoute: d.route || answer.route || "Document search",
+    traceGrade: d.crag_grade || "Not recorded",
+    traceMethod: d.retrieval || "Document search",
+    traceCount: d.chunks_in_index ?? "Unknown",
+    traceTime: d.timings_ms?.total_ms == null ? "Not recorded" : d.timings_ms.total_ms + " ms",
+  };
+  for (const [id, value] of Object.entries(values)) {
+    const cell = $(id);
+    if (cell.textContent !== String(value)) {
+      setText(cell, value);
+      cell.scrollTop = 0;
+      if (cell.scrollHeight > cell.clientHeight) cell.tabIndex = 0;
+      else cell.removeAttribute("tabindex");
+      transitionText(cell);
+    }
+  }
+  const notes = [
+    "Intent: " + (d.intent || "Not recorded"),
+    "Verifier: " + (d.verifier_result || "Not recorded"),
+    ...(d.fuzzy_matches?.length ? ["Fuzzy matches: " + d.fuzzy_matches.join(", ")] : []),
+    ...(d.rewrites || []).map(q => "Rewrite: " + q)
+  ];
+  setText($("traceNotes"), notes.join("\n"));
+  const chunks = d.chunks?.length ? d.chunks : (answer.sources || []);
+  const sources = $("traceSources");
+  const rows = chunks.map((c, i) => {
+    const row = sources.children[i]?.classList.contains("chunk") ? sources.children[i] : node("div", "chunk");
+    if (!row.children.length) row.append(node("div", "c-head"), node("div", "c-score"), node("div", "c-reason"), node("div", "c-body"));
+    const label = c.grade?.label || c.grade || "Retrieved";
+    const [rank, file, reason, body] = row.children;
+    setText(rank, "Rank " + (i + 1) + " · " + (label === "Correct" ? "Retrieved" : label) + (c.page != null ? " · p." + c.page : ""));
+    setText(file, c.file_name || c.source);
+    setText(reason, c.grade?.explanation);
+    setText(body, c.content);
+    return row;
+  });
+  if (!rows.length) rows.push(node("p", "insp-empty", "No passages available."));
+  syncRows(sources, rows);
+  sources.scrollTop = 0;
+  transitionText(sources);
+}
+function renderInspector() {
+  const messages = currentChat()?.messages || [];
+  const recent = [];
+  for (let i = messages.length - 1; i > 0 && recent.length < 5; i--) {
+    const answer = messages[i];
+    if (answer.role !== "assistant" || answer.pending || messages[i-1].role !== "user") continue;
+    const question = messages[i-1].content;
+    let button = questionButtons.get(answer);
+    if (!button) {
+      button = node("button", "review-question", question);
+      button.title = question;
+      button.setAttribute("aria-controls", "inspectDetail");
+      button.onclick = () => reviewAnswer(answer);
+      questionButtons.set(answer, button);
+    }
+    recent.push({answer, button});
+  }
+  $("inspectorEmpty").hidden = !!recent.length;
+  $("review").hidden = !recent.length;
+  syncRows($("inspectQuestions"), recent.map(r => r.button));
+  if (recent.length) {
+    const keep = inspectorPanel.classList.contains("open") && recent.some(r => r.answer === selectedAnswer);
+    if (!keep) reviewAnswer(recent[0].answer);
+  } else selectedAnswer = null;
 }
 function openInspector() {
-  const last = currentChat()?.messages.slice().reverse().find((m) => m.debug);
-  const trace = last ? {...last.debug} : null;
-  if (trace && !trace.chunks) trace.chunks = (last.sources || []).map(r => ({
-    source:r.file_name, page:r.page, content:r.content, grade:"Retrieved"
-  }));
-  renderInspector(trace);
+  renderInspector();
   inspectorPanel.classList.toggle("left", settings.sidebarSide === "right");
   inspectorPanel.inert = false;
   inspectorPanel.classList.add("open");
@@ -582,7 +736,7 @@ document.addEventListener("keydown", (e) => {
     const scope = panel ? inspectorPanel : !ctxMenu.classList.contains("hidden") ? ctxMenu :
         !docPopover.classList.contains("hidden") ? docPopover : mobile.matches && !settings.collapsed ? $("sidebar") : null;
     if (scope) {
-      const controls = [...scope.querySelectorAll("button, input, [tabindex='0']")].filter(el => el.offsetWidth && !el.disabled);
+      const controls = [...scope.querySelectorAll("button, input, summary, [tabindex='0']")].filter(el => el.offsetWidth && !el.disabled);
       const first = controls[0], last = controls.at(-1);
       if (e.shiftKey && first === document.activeElement) { e.preventDefault(); last.focus(); }
       else if (!e.shiftKey && last === document.activeElement) { e.preventDefault(); first.focus(); }

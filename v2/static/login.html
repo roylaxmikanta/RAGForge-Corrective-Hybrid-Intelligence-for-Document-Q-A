@@ -18,43 +18,62 @@
       <a target="_blank" rel="noopener" href="/about">About &amp; contact</a><a href="/delete-account">Delete account</a>
     </nav>
     <h1 id="authTitle">Welcome back</h1>
-    <p id="authSubtitle">Sign in to ask your PDFs and find your chats.</p>
+    <p id="authSubtitle">Use your RAGForge email and password.</p>
     <form id="authForm" method="post" action="/auth/login">
-      <div id="authModes">
-        <button type="button" id="loginTab" aria-pressed="true">Sign in</button>
-        <button type="button" id="registerTab" aria-pressed="false">Create account</button>
+      <div class="login-fields">
+        <div id="authModes">
+          <button type="button" id="loginTab" aria-pressed="true">Sign in</button>
+          <button type="button" id="registerTab" aria-pressed="false">Create account</button>
+        </div>
+        <label for="email">Email</label>
+        <input type="email" id="email" name="email" autocomplete="username" maxlength="320" required>
+        <div class="auth-row"><label id="passwordLabel" for="password">Password</label>
+          <button type="button" class="auth-link" id="recoverLink">Forgot password?</button>
+        </div>
+        <div class="password-field">
+          <input type="password" id="password" name="password" autocomplete="current-password" maxlength="256" required>
+          <button id="revealPassword" type="button" aria-controls="password" aria-label="Show password">Show</button>
+        </div>
+        <div id="modeDetails">
+          <div id="loginHelp">
+            <strong>First visit?</strong>
+            <p>Choose <button class="auth-link" type="button" id="firstVisit">Create account</button> to set a password.</p>
+            <p>Used Hugging Face before? Open your private first-login link to restore your chats.</p>
+          </div>
+          <div id="recoveryBox" inert>
+            <label for="recovery">Recovery code</label>
+            <input id="recovery" autocomplete="off" maxlength="80" type="password">
+            <p>Use the code you saved during setup. You will get a new code after resetting your password.</p>
+          </div>
+
+          <fieldset id="agreement" inert>
+            <legend>Before using RAGForge</legend>
+            <label><input id="adult" type="checkbox"><span>I am at least 18 years old.</span></label>
+            <label><input id="terms" type="checkbox"><span>I agree to the <a href="/terms" target="_blank" rel="noopener">Terms of service</a>.</span></label>
+            <label><input id="processing" type="checkbox"><span>I agree to store my account, PDF text and chats as explained in the <a href="/privacy" target="_blank" rel="noopener">Privacy policy</a>.</span></label>
+          </fieldset>
+        </div>
+        <fieldset id="eraseConsent" hidden>
+          <legend>Confirm permanent deletion</legend>
+          <label><input id="confirmDelete" type="checkbox"><span>Delete my account, documents and all chats. I understand I cannot undo this.</span></label>
+          <a href="/">Cancel and return to RAGForge</a>
+        </fieldset>
       </div>
-      <label for="email">Email</label>
-      <input type="email" id="email" name="email" autocomplete="username" maxlength="320" required>
-      <div id="recoveryBox" hidden>
-        <label for="recovery">Recovery code</label>
-        <input id="recovery" autocomplete="off" maxlength="80" type="password">
+      <div class="login-check">
+        <div class="auth-row">
+          <label for="captcha">CAPTCHA</label>
+          <button type="button" id="audioChallenge" class="auth-link">Listen to digits</button>
+        </div>
+        <p id="digitHint">Enter the six digits shown or spoken.</p>
+        <div class="challenge">
+          <img id="challengeImage" alt="CAPTCHA challenge. Choose Listen to digits for audio." width="222" height="76">
+          <button id="refreshCaptcha" type="button" title="New image" aria-label="New CAPTCHA">↻</button>
+          <input type="text" id="captcha" aria-describedby="digitHint" autocapitalize="characters" autocomplete="off" spellcheck="false" pattern="[0-9]{6}" inputmode="numeric" maxlength="6" minlength="6" required>
+        </div>
+        <div class="auth-feedback"><p role="alert" id="loginError" hidden></p></div>
+        <button class="sign-in" id="signIn" type="submit" disabled>Sign in</button>
+        <noscript>Enable JavaScript to sign in.</noscript>
       </div>
-      <div class="auth-row"><label id="passwordLabel" for="password">Password</label>
-        <button type="button" class="auth-link" id="recoverLink">Forgot password?</button>
-      </div>
-      <input type="password" id="password" name="password" autocomplete="current-password" maxlength="256" required>
-      <fieldset id="agreement" hidden>
-        <legend>Before using RAGForge</legend>
-        <label><input id="adult" type="checkbox"><span>I am at least 18 years old.</span></label>
-        <label><input id="terms" type="checkbox"><span>I agree to the <a href="/terms" target="_blank" rel="noopener">Terms of service</a>.</span></label>
-        <label><input id="processing" type="checkbox"><span>I agree to storage of my account, extracted PDF text and chats as described in the <a href="/privacy" target="_blank" rel="noopener">Privacy policy</a>.</span></label>
-      </fieldset>
-      <fieldset id="eraseConsent" hidden>
-        <legend>Confirm permanent deletion</legend>
-        <label><input id="confirmDelete" type="checkbox"><span>Delete my account, documents and all chats. I understand I cannot undo this.</span></label>
-        <a href="/">Cancel and return to RAGForge</a>
-      </fieldset>
-      <label for="captcha">CAPTCHA <span>Enter the six digits</span></label>
-      <div class="challenge">
-        <img id="challengeImage" alt="CAPTCHA challenge. Choose Listen to digits for audio." width="215" height="78">
-        <button id="refreshCaptcha" type="button" title="New image" aria-label="New CAPTCHA">↻</button>
-        <input type="text" id="captcha" autocapitalize="characters" autocomplete="off" spellcheck="false" inputmode="numeric" maxlength="6" minlength="6" required>
-      </div>
-      <button type="button" id="audioChallenge" class="auth-link">Listen to digits</button>
-      <p role="alert" id="loginError" hidden></p>
-      <button class="sign-in" id="signIn" type="submit" disabled>Sign in</button>
-      <noscript>Enable JavaScript to sign in.</noscript>
     </form>
     <section id="saveRecovery" hidden>
       <label for="newCode">Your recovery code</label>

@@ -3,14 +3,17 @@
   const el = id => document.getElementById(id);
   const form = el("authForm"), password = el("password"), submit = el("signIn");
   const image = el("challengeImage"), error = el("loginError");
-  const setup = new URLSearchParams(location.hash.slice(1)).get("setup") || "";
+  let setup = new URLSearchParams(location.hash.slice(1)).get("setup") || "";
   if (location.hash) history.replaceState(null, "", location.pathname);
   let mode, working = false;
 
   const erase = location.pathname === "/delete-account";
   const agreement = ["adult", "terms", "processing"];
   function consent(show) {
-    el("agreement").hidden = !show;
+    // Keep all three panels in the sizing grid, but expose only the active controls.
+    el("agreement").inert = !show;
+    el("recoveryBox").inert = show || mode !== "recover";
+    el("loginHelp").inert = show || mode !== "login";
     for (const key of agreement) {
       el(key).required = show;
       if (!show) el(key).checked = false;
@@ -39,27 +42,42 @@
   };
   window.addEventListener("pagehide", stopAudio);
 
+  function reveal(show) {
+    password.type = show ? "text" : "password";
+    el("revealPassword").setAttribute("aria-label", show ? "Hide password" : "Show password");
+    el("revealPassword").textContent = show ? "Hide" : "Show";
+  }
+  el("revealPassword").onclick = () => reveal(password.type === "password");
+
   function switchMode(next) {
     if (working || mode === next) return;
     mode = next;
+    reveal(false);
+    el("authModes").hidden = erase || !!setup;
+    el("modeDetails").hidden = erase;
     consent(mode === "register");
     const login = mode === "login", recover = mode === "recover";
     el("loginTab").setAttribute("aria-pressed", login);
     el("registerTab").setAttribute("aria-pressed", mode === "register");
-    el("authTitle").textContent = login ? "Welcome back" : recover ? "Reset password" : setup ? "Restore your chats" : "Create your account";
-    el("authSubtitle").textContent = login ? "Sign in to ask your PDFs and find your chats."
-      : recover ? "Use the private code you saved when you created your account."
-      : setup ? "Use your original email and set a new RAGForge password."
-      : "Use the same account on the web and your phone.";
+    el("authTitle").textContent = login ? "Welcome back" : recover ? "Reset password" : setup ? "Restore your chats" : "Create account";
+    el("authSubtitle").textContent = login ? "Use your RAGForge email and password."
+      : recover ? "Use your saved code to set a new password."
+      : setup ? "Enter your original email and choose a new RAGForge password."
+      : "One sign-in for web and mobile.";
     el("passwordLabel").textContent = login ? "Password" : recover ? "New password" : "Choose a password";
     el("recoverLink").hidden = !login;
-    el("recoveryBox").hidden = !recover;
     el("recovery").required = recover;
+    el("recovery").disabled = !recover;
     el("recovery").value = password.value = "";
     password.autocomplete = login ? "current-password" : "new-password";
     password.minLength = login ? 1 : 15;
     password.placeholder = login ? "" : "At least 15 characters";
-    submit.textContent = login ? "Sign in" : recover ? "Reset password" : "Create account";
+    submit.textContent = login ? "Sign in" : recover ? "Reset password" : setup ? "Set password and restore chats" : "Create account";
+    if (!erase && !matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      for (const id of ["authTitle", "authSubtitle", "modeDetails"]) {
+        el(id).animate([{opacity:0.5}, {opacity:1}], {duration:150});
+      }
+    }
     if (erase) {
       el("authModes").hidden = true;
       el("authTitle").textContent = "Delete account";
@@ -89,9 +107,10 @@
     error.textContent = "Image unavailable. Wait a minute and tap refresh.";
   };
   el("refreshCaptcha").onclick = () => { if (!working) refresh(); };
+  el("firstVisit").onclick = () => { switchMode("register"); el("email").focus(); };
   el("registerTab").onclick = () => switchMode("register");
   el("loginTab").onclick = () => switchMode("login");
-  el("recoverLink").onclick = () => switchMode("recover");
+  el("recoverLink").onclick = () => { switchMode("recover"); el(el("email").value ? "password" : "email").focus(); };
   el("copyCode").onclick = async () => {
     try {
       await navigator.clipboard.writeText(el("newCode").value);
@@ -104,19 +123,33 @@
     event.preventDefault();
     if (working || submit.disabled) return;
     stopAudio();
+    reveal(false);
+    let retryField = "captcha";
     working = submit.disabled = true;
     error.hidden = true;
     try {
       const res = await fetch("/auth/" + mode, {
         method: "POST", headers: {"Content-Type": "application/json"},
         body: JSON.stringify({ email: el("email").value, password: password.value,
-          captcha: el("captcha").value, recovery: erase ? password.value : el("recovery").value,
+          captcha: el("captcha").value, recovery: erase ? password.value : mode === "recover" ? el("recovery").value : "",
           adult: el("adult").checked, terms: el("terms").checked,
           processing: el("processing").checked, confirm_delete: el("confirmDelete").checked,
           setup: mode === "register" ? setup : "" })
       });
       const data = await res.json();
       if (res.status === 428) consent(true);
+      if (res.status === 409 && setup) {
+        // A used first-login link must never reset an existing password.
+        setup = "";
+        working = false;
+        switchMode("login");
+        retryField = "password";
+        throw new Error("Already set up. Sign in with your RAGForge password.");
+      }
+      if (res.status === 401 && mode === "login") {
+        retryField = "password";
+        throw new Error("Check your RAGForge email and password. Enter the new digits to retry.");
+      }
       if (!res.ok || !data.ok) throw new Error(typeof data.detail === "string" ? data.detail : "Please try again.");
       form.reset();
       if (erase) {
@@ -141,7 +174,10 @@
       error.textContent = e instanceof SyntaxError || e instanceof TypeError ? "Could not connect. Please try again." : e.message;
       error.hidden = false;
       refresh();
-      el(!el("agreement").hidden && !el("adult").checked ? "adult" : "captcha").focus();
+      const review = !el("agreement").inert && agreement.find(id => !el(id).checked);
+      const target = el(review || retryField);
+      target.focus();
+      if (target === password) target.select();
     }
   });
   window.addEventListener("pagehide", () => { form.reset(); el("newCode").value = ""; });

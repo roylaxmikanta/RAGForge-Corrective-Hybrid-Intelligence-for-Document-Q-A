@@ -180,7 +180,35 @@
           <svg viewBox="0 0 24 24" width="18" height="18"><path d="M6 6l12 12M18 6L6 18" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
         </button>
       </div>
-      <div class="inspector-body" id="inspectorBody"></div>
+      <div class="inspector-body" id="inspectorBody">
+        <p class="insp-empty" id="inspectorEmpty">Ask a question to see its answer and sources here.</p>
+        <section id="review" aria-label="Recent answers" hidden>
+          <div class="question-list">
+            <h3>Recent questions</h3>
+            <div id="inspectQuestions" role="group" aria-label="Choose a question"></div>
+          </div>
+          <div class="review-detail" id="inspectDetail">
+            <h3>Answer</h3>
+            <div class="review-answer" tabindex="0" id="inspectAnswer" aria-live="polite" aria-atomic="true"></div>
+            <h3>Search details</h3>
+            <table aria-label="Search details for the selected answer">
+              <tbody>
+                <tr><th scope="row">Route</th><td><div id="traceRoute"></div></td></tr>
+                <tr><th scope="row">Evidence</th><td><div id="traceGrade"></div></td></tr>
+                <tr><th scope="row">Method</th><td><div id="traceMethod"></div></td></tr>
+                <tr><th scope="row">Passages</th><td><div id="traceCount"></div></td></tr>
+                <tr><th scope="row">Time</th><td><div id="traceTime"></div></td></tr>
+              </tbody>
+            </table>
+            <h3>Source passages</h3>
+            <div id="traceSources" tabindex="0" aria-label="Source passages" role="region"></div>
+            <details>
+              <summary>Additional details</summary>
+              <div id="traceNotes"></div>
+            </details>
+          </div>
+        </section>
+      </div>
     </div>
     <div class="overlay hidden" id="overlay"></div>
   </div>
