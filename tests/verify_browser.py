@@ -1,7 +1,7 @@
 """Browser smoke test. Uses synthetic PDFs and a clean Chromium profile."""
 import json
 import os
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import urlsplit
 import re
 from pathlib import Path
 import sys
@@ -49,20 +49,37 @@ def exercise(browser, mobile):
         visit(page, SITE + ("mobile" if mobile else ""), "#signIn")
         assert not page.locator("#chatForm").count()
         page.screenshot(path=str(OUTPUT / (label + "-login.png")))
+        expect(page.locator("#captcha")).to_be_visible()
+        expect(page.locator("#signIn")).to_be_enabled()
+        assert page.locator("#challengeImage").evaluate("node => node.naturalWidth > 0")
+        if mobile:
+            page.wait_for_function("() => !!navigator.serviceWorker.controller")
+            assert page.evaluate("document.featurePolicy.allowsFeature('microphone')")
+            cdp = ctx.new_cdp_session(page)
+            cdp.send("Page.enable")
+            assert not cdp.send("Page.getAppManifest")["errors"]
+            assert not cdp.send("Page.getInstallabilityErrors")["installabilityErrors"]
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
         if PUBLIC:
-            with page.expect_request("https://huggingface.co/oauth/authorize**") as login:
-                page.locator("#signIn").click()
-            assert "email" in parse_qs(urlsplit(login.value.url).query)["scope"][0]
-            print(label, "PASS sign-in redirect", flush=True)
+            page.locator("#registerTab").click()
+            expect(page.locator("#signIn")).to_have_text("Create account")
+            assert not page.locator('a[href*="huggingface.co"]').count()
+            print(label, "PASS sign in, create account and CAPTCHA", flush=True)
             return
 
-        def authorize(route):
-            response = route.fetch(max_redirects=0)
-            query = parse_qs(urlsplit(response.headers["location"]).query)
-            route.fulfill(response=response, headers={**response.headers, "location": SITE + "auth/callback?code=test&state=" + query["state"][0]})
-        page.route(SITE + "auth/login**", authorize)
-        page.locator("#signIn").click()
-        expect(page.locator("#accountEmail")).to_have_text("demo@example.org")
+        assert urlsplit(SITE).hostname == "127.0.0.1"
+        email = "qa-" + os.urandom(6).hex() + "@example.org"
+        def submit_form():
+            page.locator("#email").fill(email)
+            page.locator("#password").fill("Local synthetic user phrase")
+            page.locator("#captcha").fill("R2G7K")
+            page.locator("#signIn").click()
+        page.locator("#registerTab").click()
+        submit_form()
+        expect(page.locator("#newCode")).to_be_visible()
+        assert len(page.locator("#newCode").input_value()) >= 26
+        page.locator("#continueBtn").click()
+        expect(page.locator("#accountEmail")).to_have_text(email)
 
         if mobile:
             assert page.url.endswith("/mobile")
@@ -127,8 +144,7 @@ def exercise(browser, mobile):
             page.locator("#expandBtn").click()
         page.locator("#logout").click()
         expect(page.locator("#signIn")).to_be_visible()
-        ctx.clear_cookies()
-        page.locator("#signIn").click()
+        submit_form()
         expect(page.locator(".msg-content").last).to_contain_text(CODE)
         page.reload()
         expect(page.locator(".msg-content").last).to_contain_text(CODE)

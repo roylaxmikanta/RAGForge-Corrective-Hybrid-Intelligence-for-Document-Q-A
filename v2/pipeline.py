@@ -40,22 +40,75 @@ def _summary(query):
                 "explan this document", "সারাংশ", "সংক্ষেপে", "सारांश", "सारांशित")))
 
 
+def _passages(text):
+    """Rejoin line wraps and keep a slide title with its first informative line."""
+    text = re.sub(r"(?<=[a-z])-\s*\n\s*(?=[a-z])", "", text)
+    text = re.sub(r"[•●▪◦►◆➢]", "\n• ", text)
+    lines = [re.sub(r"\s+", " ", line).strip() for line in text.splitlines()]
+    block = ""
+    for line in lines:
+        if not line or re.fullmatch(r"(?:page\s*)?\d{1,4}(?:\s*/\s*\d+)?", line, re.I):
+            continue
+        if block and (re.search(r"[.!?।。！？]$", block) or line.startswith("•") or len(block) > 540):
+            yield block
+            block = ""
+        block = (block + " " + line).strip()
+    if block:
+        yield block
+
+
 def _sentences(docs):
     seen = set()
     for doc in docs:
         meta = doc.metadata
-        sentences = re.split(r"(?<=[.!?।。！？])\s+|\n+", doc.page_content)
-        for i, s in enumerate(sentences):
-            s = s.strip()
-            if i + 1 < len(sentences) and (s.endswith(":") or re.search(
-                    r"\b(?:responsibilities|steps|tasks|requirements|as follows|duties)\.$", s, re.I)):
-                s += " " + sentences[i + 1].strip()
+        parts = [s.strip() for block in _passages(doc.page_content)
+                 for s in re.split(r"(?<=[.!?।。！？])\s+", block) if s.strip()]
+        for i, s in enumerate(parts):
+            if i + 1 < len(parts) and (s.endswith(":") or re.search(
+                    r"\b(?:responsibilities|steps|tasks|requirements|as follows|duties)\.$", s, re.I)
+                    or (len(s.split()) <= 9 and not re.search(r"[.!?।。！？]$", s)
+                        and not s.startswith("•") and parts[i + 1].startswith("•"))):
+                s += "\n" + parts[i + 1]
             key = (meta.get("doc_id"), s)
             if len(s) < 3 or key in seen:
                 continue
             seen.add(key)
             yield {"file_name": meta["file_name"], "page": str(meta["page"] + 1),
                    "content": s, "doc_id": meta.get("doc_id")}
+
+
+def _correct_terms(terms, vocabulary, trace):
+    """Correct a single-letter typo only when the document suggests a unique word."""
+    corrected = set()
+    for word in sorted(terms):
+        best = word
+        if word not in vocabulary and word.isascii() and word.isalpha() and len(word) >= 5:
+            matches = difflib.get_close_matches(word, vocabulary, n=2, cutoff=1 - 1 / len(word) - 1e-8)
+            if len(matches) == 1:
+                best = matches[0]
+                trace.setdefault("fuzzy_matches", []).append(f"{word} → {best}")
+        corrected.add(best)
+    return corrected
+
+
+def _candidate_score(text, words, terms, definition):
+    overlap = terms & words
+    extra = words - terms
+    if not overlap or not extra:
+        return None
+    # Reject slide numbers, table-of-contents entries and questions repeated verbatim.
+    if text.endswith(("?", "？")) or (all(w.isdigit() for w in extra) and
+            re.search(r"\.{2,}\s*\d+$", text)):
+        return None
+    score = len(overlap) / len(terms)
+    # Prefer text that explains the term over a title or a passing mention.
+    explains = bool(re.search(r"\b(?:is|are|means|refers? to|defined as|describes?|identifies?|"
+                              r"analy[sz]es?|assigns?|determines?|involves?|examines?|represents?)\b|"
+                              r"হলো|হচ্ছে|বলে|कहते|है|[:—•]", text, re.I))
+    detail = min(len(extra), 8) if definition else 0
+    if definition and len(extra) < 2 and not explains and not re.search(r"\d", text):
+        return None
+    return score, int(explains) if definition else 0, detail
 
 
 def _highlights(docs):
@@ -87,36 +140,46 @@ def _highlights(docs):
 
 
 def _evidence(query, store, docs, trace):
-    terms = _terms(query)
-    if not terms:
+    terms = _terms(query) - {"define", "definition", "meaning", "describe", "mean", "please"}
+    if not terms or not docs:
         return []
     comparison = is_comparison_query(query)
-    # A clear lexical match needs neither a model round trip nor an embedding index.
-    def ranked(source):
+    definition = bool(re.search(r"\b(?:what (?:is|are)|define|definition|meaning|describe|explain)\b|কী|কি|क्या", query, re.I))
+    rows = [(row, _terms(row["content"])) for row in _sentences(docs)]
+    vocabulary = {w for _, words in rows for w in words}
+    if len(terms) <= 12 and len(vocabulary) < 30000:
+        terms = _correct_terms(terms, vocabulary, trace)
+
+    def ranked(items):
         scored = []
-        for row in _sentences(source):
-            overlap = terms & _terms(row["content"])
-            if overlap:
-                scored.append((len(overlap) / len(terms), row))
+        for row, words in items:
+            rank = _candidate_score(row["content"], words, terms, definition)
+            if rank:
+                scored.append((rank, row))
         return sorted(scored, key=lambda pair: pair[0], reverse=True)
 
-    candidates = ranked(docs)
-    if candidates and candidates[0][0] >= .75:
-        trace["retrieval"] = "Direct passage"
-        best = candidates[0][0]
-        candidates = [row for score, row in candidates if score == best]
+    candidates = ranked(rows)
+    if not candidates:
+        return []
+    best = candidates[0][0][0]
+    if best >= .75:
+        trace["retrieval"] = "Ranked passage"
+        candidates = [row for (coverage, _, _), row in candidates if coverage == best]
+    elif best < .4:
+        return []
     elif len(docs) > 24:
         result = hybrid_search(query, store.vector_store, store.bm25_index, k=5)
         if isinstance(result, tuple):
             result = result[0]
         trace["retrieval"] = "FAISS + BM25 + reranker"
         matches = [d for d, score in result if score >= 1.0]
-        candidates = [row for score, row in ranked(matches) if score >= .4]
-    elif candidates:
+        hits = ranked((row, _terms(row["content"])) for row in _sentences(matches))
+        candidates = [row for (coverage, _, _), row in hits if coverage >= .4]
+    else:
         trace["retrieval"] = "Cross-encoder"
         from langchain_core.documents import Document
         hits = rerank(query, [Document(page_content=row["content"], metadata=row)
-                              for score, row in candidates[:8] if score >= .4], top_k=3)
+                              for (coverage, _, _), row in candidates[:8] if coverage >= .4], top_k=3)
         candidates = [d.metadata for d, score in hits if score >= 1.0]
     selected = []
     for row in candidates:
@@ -125,6 +188,51 @@ def _evidence(query, store, docs, trace):
         if len(selected) >= (6 if comparison else 3):
             break
     return selected
+
+
+def _process_answer(rows, docs):
+    """Render labelled input/output slides as prose. Keep the source lines for inspection."""
+    if len(rows) != 1:
+        return None
+    row = rows[0]
+    same_file = [d for d in docs if d.metadata.get("doc_id") == row["doc_id"]]
+    for doc in same_file:
+        if str(doc.metadata["page"] + 1) != row["page"]:
+            continue
+        raw = doc.page_content
+        match = re.search(r"(?im)^([^\n]{3,70})\n\s*input\s*:\s*([^\n]+)\n\s*output\s*:\s*([^\n]+)", raw)
+        if not match or not all(x.strip() in row["content"] for x in match.groups()):
+            continue
+        title, incoming, outgoing = [s.strip().strip("•. ") for s in match.groups()]
+        def noun(text):
+            text = re.sub(r"\s+[a-zA-Z]\s*=.*$", "", text).strip()
+            text = re.sub(r"(?<=[a-z])\s+[A-Z]$", "", text)
+            if text[:2].istitle():
+                text = text[0].lower() + text[1:]
+            if not re.match(r"(?:a|an|the|one|two|each|any|several|\d+)\b", text, re.I) and not text.endswith("s"):
+                text = ("an " if text[:1].lower() in "aeiou" else "a ") + text
+            return text
+        if title.istitle():
+            title = title.capitalize()
+        explanation = f"{title} takes {noun(incoming)} as input and produces {noun(outgoing)}."
+        row["content"] = match[0]
+        # Add short, readable supporting text under a related heading from this PDF.
+        anchors = _terms(title) & _terms(outgoing)
+        for related in same_file:
+            heading, _, body = related.page_content.partition("\n")
+            if not anchors.intersection(_terms(heading)) or len(heading) > 65:
+                continue
+            sentences = re.split(r"(?<=\.)\s+", " ".join(body.split()))
+            if not sentences or not re.match(r"^[A-Z][a-z]+s\b", sentences[0]):
+                continue
+            excerpt = " ".join(sentences[:2]).strip()
+            if not 28 <= len(excerpt) <= 360 or not excerpt.endswith(".") or re.search(r"[=<>]", excerpt):
+                continue
+            rows.append(dict(row, page=str(related.metadata["page"] + 1), content=heading + "\n" + excerpt))
+            explanation += "\n\n" + heading + " — " + excerpt
+            break
+        return [explanation]
+    return None
 
 
 def _numbers(text):
@@ -171,9 +279,11 @@ def run_chat(chat_id, question, store, history, language=None):
             rows = _evidence(query, store, docs, trace)
         trace["timings_ms"]["retrieval_ms"] = round((time.perf_counter() - start) * 1000)
         route = "documents_no_match"
+        explanation = None
         if rows:
             route = "summary" if summary else "documents"
-            lines = [r["content"] for r in rows]
+            explanation = _process_answer(rows, docs) if not summary and source == "en" else None
+            lines = explanation or [r["content"] for r in rows]
             lines, spoken = _localize(lines, source, language)
             if len(lines) > 1:
                 lines = [f"- {r['file_name']} (p. {r['page']}) — {line}" for r, line in zip(rows, lines)]
@@ -185,7 +295,7 @@ def run_chat(chat_id, question, store, history, language=None):
         yield {"type": "token", "content": answer}
         trace.update(route=route, intent="summary" if summary else "qa", normalized_question=query,
                      crag_grade="Matched" if rows else "No evidence", num_chunks_retrieved=len(rows),
-                     verifier_result="Source excerpts" if rows else "Abstained",
+                     verifier_result=("Structured explanation" if explanation else "Source excerpts" if rows else "Abstained"),
                      chunks=[dict(source=r["file_name"], page=r["page"], content=r["content"],
                                   grade="Correct") for r in rows])
         trace["timings_ms"]["total_ms"] = round((time.perf_counter() - start) * 1000)

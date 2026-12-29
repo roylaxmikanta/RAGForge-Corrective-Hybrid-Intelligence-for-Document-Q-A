@@ -14,7 +14,7 @@ import uuid
 import urllib.request
 import urllib.error
 import http.cookiejar
-from urllib.parse import urlsplit, parse_qs
+from urllib.parse import urlsplit
 
 BASE = os.environ.get("RAGFORGE_URL", "http://127.0.0.1:18751")
 BASE = BASE.rstrip("/")
@@ -64,8 +64,10 @@ def main():
     if urlsplit(BASE).hostname != "127.0.0.1":
         raise ValueError("Use the local test server")
     with Client(base_url=BASE, trust_env=False) as session:
-        state = parse_qs(urlsplit(session.get("/auth/login").headers["location"]).query)["state"][0]
-        session.get("/auth/callback", params=dict(code="pipeline", state=state))
+        session.get("/auth/captcha").raise_for_status()
+        session.post("/auth/register", headers={"origin":BASE.rstrip("/")}, json={
+            "email":uuid.uuid4().hex+"@example.org", "password":"Local fixture passphrase",
+            "captcha":"R2G7K"}).raise_for_status()
         client.addheaders += [("Cookie", "ragforge=" + session.cookies["ragforge"]),
                               ("X-CSRF-Token", session.get("/api/me").json()["csrf"])]
     tiny = sys.argv[1]; second = sys.argv[2] if len(sys.argv) > 2 else None

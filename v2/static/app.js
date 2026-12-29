@@ -334,7 +334,7 @@ function buildMessageEl(m, idx) {
       : route === "follow_up" ? "💬 Follow-up"
       : gen ? "🟡 General Knowledge"
       : noMatch ? "📄 Documents (no match)"
-      : `${m.translated ? "Translated excerpt" : "Document excerpt"}`;
+      : `${m.translated ? "Translated answer" : "From your PDF"}`;
     w.appendChild(badge);
   }
   const content = document.createElement("div"); content.className = "msg-content";

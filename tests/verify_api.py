@@ -1,10 +1,10 @@
-"""Exercise the public sign-in gate or end-to-end local routes with the test identity provider."""
+"""Exercise the public sign-in gate or end-to-end local routes with temporary accounts."""
 import json
 import re
 from pathlib import Path
 import sys
 from uuid import uuid4
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -43,21 +43,37 @@ def ask(path, body):
 
 
 def login(client, code):
-    auth = client.get("auth/login")
-    query = parse_qs(urlsplit(auth.headers["location"]).query)
-    assert "email" in query["scope"][0]
-    if not public:
-        client.get("auth/callback", params=dict(code=code, state=query["state"][0]))
-        client.headers["X-CSRF-Token"] = client.get("api/me").raise_for_status().json()["csrf"]
+    assert urlsplit(base).hostname == "127.0.0.1"
+    for action in ("register", "login"):
+        client.get("auth/captcha").raise_for_status()
+        result = client.post("auth/" + action, headers={"Origin":base.rstrip("/")},
+                             json={"email":code+"@example.org", "password":"Local fixture passphrase",
+                                   "captcha":"R2G7K"})
+        if result.status_code != 409:
+            result.raise_for_status()
+            break
+    client.headers["X-CSRF-Token"] = client.get("api/me").raise_for_status().json()["csrf"]
 
 
 assert a.get("api/history").status_code == 401
 assert b.post("api/chat", json={}).status_code == 401
+assert b.post("api/voice/transcribe").status_code == 401
 assert b.get("healthz").json()["login_required"]
-login(a, "alice")
 if public:
-    print("PASS public login gate and OAuth configuration")
+    for route in ("", "mobile"):
+        root = a.get(route).raise_for_status().text
+        assert 'id="authForm"' in root and 'id="chatForm"' not in root
+        assert "huggingface.co" not in root
+    challenge = a.get("auth/captcha").raise_for_status()
+    assert challenge.content.startswith(b"\x89PNG")
+    assert "no-store" in challenge.headers["cache-control"]
+    assert "__Host-rf_check" in challenge.headers["set-cookie"]
+    invalid = a.post("auth/login", headers={"Origin":base.rstrip("/")},
+                     json=dict(email="test@example.org",password="dummy",captcha=""))
+    assert invalid.status_code == 400 and "CAPTCHA" in invalid.json()["detail"]
+    print("PASS public email login, CAPTCHA, private endpoints")
     sys.exit()
+login(a, "alice")
 login(b, "bob")
 if phase == "resume":
     saved = json.loads(state_file.read_text())

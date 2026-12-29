@@ -9,10 +9,10 @@ import uvicorn
 from rag.llm import get_llm, LOCAL_MODEL
 from rag.local_llm import LocalModel
 from v2.main import app, state
-from v2.hosting import CLIENT, PUBLIC_HOST
+from v2.hosting import PUBLIC_HOST
 
-if not (CLIENT and PUBLIC_HOST and LOCAL_MODEL):
-    raise RuntimeError("Missing Space OAuth, host or local model settings.")
+if not (PUBLIC_HOST and LOCAL_MODEL):
+    raise RuntimeError("Missing host or local model settings.")
 
 state.check_storage()
 model = get_llm()

@@ -31,3 +31,8 @@ cryptography>=44
 faster-whisper>=1.2,<2
 sentencepiece>=0.2
 sacremoses>=0.1
+
+# Password accounts and image challenges
+argon2-cffi>=23.1,<26
+captcha>=0.7,<1
+email-validator>=2.2,<3

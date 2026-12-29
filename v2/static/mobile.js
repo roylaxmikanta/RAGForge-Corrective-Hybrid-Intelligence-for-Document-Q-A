@@ -26,8 +26,7 @@
   window.addEventListener("appinstalled", () => action.remove());
   const card = document.querySelector(".login-card");
   if (card) {
-    card.querySelector("h1").textContent = "Ask by voice.";
-    card.querySelector("p").textContent = "Bring a PDF, ask a question and listen to the answer. Your chats follow you across devices.";
+    document.getElementById("mobileLink").remove();
     if (!installed) card.querySelector(".logo").append(action);
     return;
   }

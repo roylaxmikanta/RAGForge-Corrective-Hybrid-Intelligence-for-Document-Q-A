@@ -32,3 +32,5 @@ vector_store/
 .DS_Store
 
 *.rf
+*.account
+RAGForge-First-Login.cmd

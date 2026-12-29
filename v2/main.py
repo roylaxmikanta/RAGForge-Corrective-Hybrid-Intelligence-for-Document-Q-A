@@ -19,11 +19,14 @@ import tempfile
 from pathlib import Path
 
 from fastapi import FastAPI, UploadFile, File, HTTPException, Request
-from fastapi.responses import StreamingResponse, FileResponse, HTMLResponse
+from fastapi.responses import StreamingResponse, FileResponse, HTMLResponse, JSONResponse
+from fastapi.exceptions import RequestValidationError
+from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
+from v2.accounts import Accounts
 from v2.hosting import auth, chat_key, protect
 from v2.state import open_state
 from v2.voice import voice
@@ -38,11 +41,20 @@ state = open_state()
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 STATIC_DIR = os.path.join(BASE_DIR, "static")
-app = FastAPI(title="RAGForge v2", version="2.2.0", debug=False,
+app = FastAPI(title="RAGForge v2", version="2.3.0", debug=False,
               openapi_url=None, redirect_slashes=False)
+app.state.accounts = Accounts(state)
 app.middleware("http")(protect)
 app.include_router(auth)
 app.include_router(voice)
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_error(request, exc):
+    # FastAPI's default validation detail can echo the rejected input.
+    if request.url.path.startswith("/auth/"):
+        return JSONResponse({"detail": "Check your email, password and CAPTCHA."}, 422)
+    return await request_validation_exception_handler(request, exc)
 
 
 class Changes(BaseModel):
@@ -98,7 +110,7 @@ def mobile(request: Request):
     name = "index.html" if request.state.user else "login.html"
     html = (Path(STATIC_DIR) / name).read_text(encoding="utf-8")
     head = (Path(STATIC_DIR) / "mobile-head.html").read_text(encoding="utf-8")
-    return html.replace("</head>", head + "</head>").replace('href="/auth/login"', 'href="/auth/login?mobile=1"')
+    return html.replace("</head>", head + "</head>")
 
 
 @app.get("/mobile-sw.js")

@@ -2,10 +2,9 @@
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import AsyncMock, patch
+from unittest.mock import patch
 from collections import OrderedDict
-import httpx
-from urllib.parse import parse_qs, urlsplit
+from v2.accounts import Accounts as PasswordAccounts
 
 from cryptography.fernet import Fernet
 from fastapi.testclient import TestClient
@@ -30,9 +29,11 @@ class Accounts(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.root = Path(folder.name)
         self.key = Fernet.generate_key()
+        db = AppState(self.root, self.key)
         for item in [
-            patch.multiple(hosting, PUBLIC_HOST=HOST, CLIENT="demo", _requests=OrderedDict(), _userinfo=AsyncMock()),
-            patch.multiple(main, state=AppState(self.root, self.key), run_chat=answer),
+            patch.multiple(hosting, PUBLIC_HOST=HOST, _requests=OrderedDict(), _captcha_code=lambda:"R2G7K"),
+            patch.multiple(main, state=db, run_chat=answer),
+            patch.object(main.app.state, "accounts", PasswordAccounts(db)),
             patch("v2.state.get_embeddings", return_value=None),
             patch("v2.state.FAISS.from_documents"),
         ]:
@@ -42,24 +43,24 @@ class Accounts(unittest.TestCase):
         self.addCleanup(self.a.close)
         self.addCleanup(self.b.close)
 
-    def authorize(self, client):
-        res = client.get("/auth/login", follow_redirects=False)
-        url = urlsplit(res.headers["location"])
-        query = parse_qs(url.query)
-        self.assertEqual(url.hostname, "huggingface.co")
-        self.assertEqual(query["redirect_uri"], [BASE + "/auth/callback"])
-        self.assertEqual(query["code_challenge_method"], ["S256"])
-        return "/auth/callback?code=abc&state=" + query["state"][0]
+    def submit(self, client, action="register", sub="A", **fields):
+        pic = client.get("/auth/captcha")
+        self.assertEqual(pic.headers["content-type"], "image/png")
+        self.assertTrue(pic.content.startswith(b"\x89PNG"))
+        data = {"email": sub + "@example.org", "password": "Only local account fixtures!",
+                "captcha": "R2G7K", **fields}
+        return client.post("/auth/" + action, headers={"origin": BASE}, json=data)
 
     def login(self, client, sub="A"):
-        hosting._userinfo.return_value = dict(sub=sub, email=sub + "@example.org", email_verified=True)
-        result = client.get(self.authorize(client), follow_redirects=False)
-        self.assertEqual(result.headers["location"], "/")
+        result = self.submit(client, "register", sub)
+        if result.status_code == 409:
+            result = self.submit(client, "login", sub)
+        self.assertEqual(result.status_code, 200, result.text)
         cookie = result.headers["set-cookie"]
         for flag in ("HttpOnly", "Secure", "SameSite=lax", "__Host-ragforge"):
             self.assertIn(flag, cookie)
         me = client.get("/api/me").json()
-        self.assertEqual(me["email"], sub + "@example.org")
+        self.assertEqual(me["email"], sub.lower() + "@example.org")
         client.headers["X-CSRF-Token"] = me["csrf"]
 
     def test_anonymous_blocked_including_aliases(self):
@@ -72,15 +73,58 @@ class Accounts(unittest.TestCase):
         self.assertEqual(self.a.delete("/chats/X").status_code, 401)
         self.assertEqual(self.a.get("/", headers={"host": "evil.invalid"}).status_code, 400)
 
-    def test_state_binding_one_use_and_verified_email(self):
-        url = self.authorize(self.a)
-        self.b.get(url)
-        hosting._userinfo.assert_not_awaited()
-        hosting._userinfo.return_value = dict(sub="A", email="a@example.org", email_verified=False)
-        self.assertEqual(self.a.get(url).url.query, b"login=verify")
-        self.a.get(url)
-        hosting._userinfo.assert_awaited_once()
+    def test_captcha_binding_one_use_expiry_and_origin(self):
+        data = {"email":"one@example.org", "password":"Not an actual secret", "captcha":"R2G7K"}
+        def register(client, origin=BASE):
+            return client.post("/auth/register", headers={"origin":origin}, json=data)
+        self.a.get("/auth/captcha")
+        self.assertEqual(register(self.b).status_code, 400)
+        self.assertEqual(register(self.a, "https://untrusted.invalid").status_code, 403)
+        data["captcha"] = "WRONG"
+        self.assertEqual(register(self.a).status_code, 400)
+        data["captcha"] = "R2G7K"
+        self.assertEqual(register(self.a).status_code, 400)
+        self.a.get("/auth/captcha")
+        with patch("v2.hosting.time.monotonic", return_value=10**12):
+            self.assertEqual(register(self.a).status_code, 400)
         self.assertEqual(self.a.get("/api/history").status_code, 401)
+        self.assertEqual(self.a.get("/auth/login").status_code, 405)
+
+    def test_account_storage_recovery_and_verification(self):
+        self.assertEqual(self.submit(self.a, password="short").status_code, 400)
+        data = self.submit(self.a).raise_for_status().json()
+        code = data["recovery"]
+        saved = next(self.root.rglob("*.account")).read_bytes()
+        self.assertNotIn(b"Only local", saved)
+        self.assertNotIn(code.encode(), saved)
+        self.assertIn(b"$argon2id$", main.state.cipher.decrypt(saved))
+        main.app.state.accounts = PasswordAccounts(AppState(self.root, self.key))
+        self.assertEqual(self.submit(self.b, "login", password="wrong").status_code, 401)
+        self.assertEqual(self.submit(self.b, "recover", recovery="bad").status_code, 401)
+        new = "A new temporary passphrase"
+        self.submit(self.b, "recover", recovery=code, password=new).raise_for_status()
+        self.assertEqual(self.a.get("/api/history").status_code, 401)
+        self.assertEqual(self.submit(self.a, "recover", recovery=code).status_code, 401)
+        self.assertEqual(self.submit(self.a, "login").status_code, 401)
+        self.submit(self.a, "login", "a", password=new).raise_for_status()
+
+    def test_old_account_needs_private_grant(self):
+        key = hosting.digest("account:a@example.org")
+        old = hosting.digest("previous-id")
+        main.app.state.accounts.grants = {key: {"proof":hosting.digest("private"), "owner":old}}
+        self.assertEqual(self.submit(self.a).status_code, 403)
+        self.assertEqual(self.submit(self.b, sub="B", setup="private").status_code, 400)
+        self.submit(self.a, setup="private").raise_for_status()
+        self.assertEqual(self.submit(self.b, setup="private").status_code, 409)
+        self.a.headers["X-CSRF-Token"] = self.a.get("/api/me").json()["csrf"]
+        self.a.post("/api/chat", json={"message":"private"}).raise_for_status()
+        self.assertEqual(len(main.state.history(old)), 1)
+
+    def test_no_password_in_validation_error(self):
+        private = "secret" * 55
+        error = self.submit(self.a, password=private)
+        self.assertEqual(error.status_code, 422)
+        self.assertNotIn(private, error.text)
 
     def test_origin_token_logout_and_expiry(self):
         self.login(self.a)
@@ -138,25 +182,3 @@ class Accounts(unittest.TestCase):
         self.a.post("/api/chat", json={"message": "Question"}).raise_for_status()
         next(self.root.rglob("*.rf")).write_bytes(b"not a record")
         self.assertEqual(self.a.get("/api/history").status_code, 503)
-
-
-class ProviderExchange(unittest.IsolatedAsyncioTestCase):
-    async def test_server_side_code_exchange(self):
-        seen = []
-
-        def respond(request):
-            seen.append(request.url.path)
-            self.assertEqual(request.url.host, "huggingface.co")
-            if request.url.path == "/oauth/token":
-                fields = parse_qs(request.content.decode())
-                self.assertEqual(fields["code_verifier"], ["verifier"])
-                self.assertEqual(fields["redirect_uri"], [BASE + "/auth/callback"])
-                return httpx.Response(200, json={"access_token": "temporary"})
-            self.assertEqual(request.headers["authorization"], "Bearer temporary")
-            return httpx.Response(200, json={"sub": "subject", "email_verified": True})
-
-        client = httpx.AsyncClient(transport=httpx.MockTransport(respond))
-        with patch.object(hosting.httpx, "AsyncClient", return_value=client):
-            info = await hosting._userinfo("code", "verifier", BASE + "/auth/callback")
-        self.assertEqual(info["sub"], "subject")
-        self.assertEqual(seen, ["/oauth/token", "/oauth/userinfo"])
