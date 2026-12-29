@@ -4,9 +4,11 @@
 
 Ask questions by voice or text about one or more searchable PDFs. Check the original passages and page references below an answer or open **Inspector** to review retrieval and timings.
 
+[Privacy](https://kantalaxmiroy-ragforge.hf.space/privacy) · [Terms](https://kantalaxmiroy-ragforge.hf.space/terms) · [Refunds](https://kantalaxmiroy-ragforge.hf.space/refunds) · [Cookies](https://kantalaxmiroy-ragforge.hf.space/cookies) · [Support](https://kantalaxmiroy-ragforge.hf.space/about) · [Delete account](https://kantalaxmiroy-ragforge.hf.space/delete-account)
+
 ## Using the app
 
-1. Open either app link in a new tab. On your first visit choose **Create account**, enter your email, choose a unique password of at least 15 characters and type the CAPTCHA. Save the recovery code in your password manager. On later visits choose **Sign in** with your RAGForge email, password and CAPTCHA.
+1. Open either app link in a new tab. The app is for adults aged 18 and over. On your first visit choose **Create account**, enter your email, choose a unique password of at least 15 characters and complete the consent fields and enter the six CAPTCHA digits. Choose **Listen to digits** for the audio version. Save the recovery code in your password manager. On later visits choose **Sign in** with your RAGForge email, password and CAPTCHA.
 2. Upload a PDF and ask a question. Scanned pages need OCR first. To dictate, tap the microphone, allow access, speak for up to 30 seconds and tap stop. Review the transcript and press Send. Choose a language manually if Auto gets it wrong. **Read back** plays replies to voice questions. Tap the speaker to listen again or if autoplay is blocked.
 3. Search previous questions and answers with **Search chats** or Ctrl+K. The sidebar shows the signed-in email. Open it with the menu button on a phone.
 4. Sign in with the same account on another device to recover saved chats. Use **Sign out** on shared devices. If you forget your password, choose **Forgot password?**, enter your email and recovery code and choose a new password. Save the new recovery code. Resetting the password revokes previous sessions and the old code.
@@ -16,6 +18,9 @@ Ask questions by voice or text about one or more searchable PDFs. Check the orig
 Open the [mobile app](https://kantalaxmiroy-ragforge.hf.space/mobile) directly in the browser. On Android choose **Install app** or **Add to Home screen** in Chrome. On iPhone use **Share → Add to Home Screen** in Safari. This is an installable web app that needs internet access. It shares the web account and history. If a chat app's built-in browser blocks the microphone or sign-in, open the link in Chrome or Safari.
 
 ## Privacy and limits
+
+- Use **Privacy & settings** in the sidebar to manage browser preferences or delete the account. The [deletion form](https://kantalaxmiroy-ragforge.hf.space/delete-account) also works without signing in. You will need your email, your password or recovery code, a fresh CAPTCHA and explicit confirmation. This deletes the active account and its chats and ends its sessions. It is irreversible.
+- Optional storage stays off until you choose **Save preferences**. You can choose **Essential only** at any time. See the [data and dependency review](PRIVACY_REVIEW.md) for data flows, notices and limitations.
 
 - Use non-sensitive PDFs. The server processes document text, questions and replies. It removes temporary uploads after processing. Chat records include extracted text, citations, message history, document names and inspector data. Removing a PDF keeps existing replies and citations. Delete the whole chat to remove its saved record.
 - RAGForge handles sign-in directly. Email acts as a sign-in name. The app does not send mail or verify inbox ownership. Keep your password and recovery code private. Losing both means losing access. Passwords use Argon2id. Each login, registration and recovery requires a fresh CAPTCHA. Sessions use HTTP-only cookies and the app checks request origin and CSRF tokens.
@@ -79,6 +84,13 @@ In a second terminal run
 .\.venv\Scripts\python.exe tests/verify_browser.py http://127.0.0.1:18751/
 .\.venv\Scripts\python.exe tests/verify_api.py https://kantalaxmiroy-ragforge.hf.space/
 ```
+
+For layout, keyboard, consent, erasure and accessibility checks, use the loopback server with a disposable store. Install axe-core in the local test directory to include automated rule checks.
+
+~~~powershell
+npm.cmd install --prefix .ragforge/accessibility --ignore-scripts --no-audit --no-fund --no-save axe-core
+.\.venv\Scripts\python.exe tests/verify_pages.py http://127.0.0.1:18751/
+~~~
 
 The browser test uses desktop and mobile viewports. The public smoke test checks the sign-in form, CAPTCHA and protected endpoints. It never asks for real user credentials.
 

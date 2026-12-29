@@ -67,7 +67,7 @@ def main():
         session.get("/auth/captcha").raise_for_status()
         session.post("/auth/register", headers={"origin":BASE.rstrip("/")}, json={
             "email":uuid.uuid4().hex+"@example.org", "password":"Local fixture passphrase",
-            "captcha":"R2G7K"}).raise_for_status()
+            "captcha":"452813","adult":True,"terms":True,"processing":True}).raise_for_status()
         client.addheaders += [("Cookie", "ragforge=" + session.cookies["ragforge"]),
                               ("X-CSRF-Token", session.get("/api/me").json()["csrf"])]
     tiny = sys.argv[1]; second = sys.argv[2] if len(sys.argv) > 2 else None

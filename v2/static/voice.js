@@ -78,6 +78,7 @@ function resetRecorder(item) {
   mic.classList.remove("listening");
   mic.setAttribute("aria-pressed", "false");
   mic.title = "Ask by voice";
+  mic.setAttribute("aria-label", mic.title);
   language.disabled = false;
   updateComposer();
 }
@@ -143,6 +144,7 @@ async function recordVoice() {
     mic.classList.add("listening");
     mic.setAttribute("aria-pressed", "true");
     mic.title = "Stop recording";
+    mic.setAttribute("aria-label", mic.title);
     setStatus("Listening · Tap stop when done (30 seconds max).");
   } catch {
     if (recording !== item) return;

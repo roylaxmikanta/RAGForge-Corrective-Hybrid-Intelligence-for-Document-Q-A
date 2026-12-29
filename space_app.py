@@ -1,6 +1,12 @@
 """Gradio ZeroGPU entry point. The FastAPI app owns authentication and storage."""
 import logging
 import time
+import os
+
+# Configure before SDK initialization. No tracing of user prompts on the hosted app.
+os.environ.update(HF_HUB_DISABLE_TELEMETRY="1", DO_NOT_TRACK="1",
+                  GRADIO_ANALYTICS_ENABLED="False", LANGCHAIN_TRACING_V2="false",
+                  LANGCHAIN_TRACING="false", LANGSMITH_TRACING="false")
 
 import spaces  # Must initialize before any torch imports.
 import gradio as gr

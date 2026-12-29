@@ -48,7 +48,7 @@ def login(client, code):
         client.get("auth/captcha").raise_for_status()
         result = client.post("auth/" + action, headers={"Origin":base.rstrip("/")},
                              json={"email":code+"@example.org", "password":"Local fixture passphrase",
-                                   "captcha":"R2G7K"})
+                                   "captcha":"452813","adult":True,"terms":True,"processing":True})
         if result.status_code != 409:
             result.raise_for_status()
             break

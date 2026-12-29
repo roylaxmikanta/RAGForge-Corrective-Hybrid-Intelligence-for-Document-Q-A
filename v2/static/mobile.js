@@ -1,6 +1,6 @@
 "use strict";
 (() => {
-  document.title = "RAGForge Mobile";
+  document.getElementById("topbarTitle")?.setAttribute("href", "/mobile");
   if ("serviceWorker" in navigator) {
     navigator.serviceWorker.register("/mobile-sw.js", { scope: "/mobile" }).catch(() => {});
   }
@@ -9,6 +9,7 @@
   action.className = "install";
   action.textContent = "Install app";
   const help = document.createElement("dialog");
+  help.setAttribute("aria-label", "Install RAGForge");
   help.innerHTML = '<h2>Install RAGForge</h2><p><b>Android</b> · In Chrome, open ⋮ and choose Add to Home screen or Install app.</p><p><b>iPhone</b> · In Safari, tap Share, then Add to Home Screen. Choose Open as Web App if prompted.</p><button type="button">Done</button>';
   document.body.append(help);
   help.querySelector("button").onclick = () => help.close();
@@ -27,7 +28,7 @@
   const card = document.querySelector(".login-card");
   if (card) {
     document.getElementById("mobileLink").remove();
-    if (!installed) card.querySelector(".logo").append(action);
+    if (!installed) card.querySelector(".menu-toggle").before(action);
     return;
   }
   const nav = document.createElement("nav");

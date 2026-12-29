@@ -16,5 +16,5 @@ if __name__ == "__main__":
         os.environ["HF_HUB_OFFLINE"] = "1"
         os.environ["OMP_NUM_THREADS"] = "3"
         from v2.main import app
-        with patch("v2.hosting._captcha_code", return_value="R2G7K"), patch("v2.hosting.PUBLIC_HOST", ""):
+        with patch("v2.hosting._captcha_code", return_value="452813"), patch("v2.hosting.PUBLIC_HOST", ""):
             uvicorn.run(app, host="127.0.0.1", port=18751, proxy_headers=False, access_log=False)

@@ -27,6 +27,7 @@ from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
 from v2.accounts import Accounts
+from v2.policies import policies, page_head, copyright_line
 from v2.hosting import auth, chat_key, protect
 from v2.state import open_state
 from v2.voice import voice
@@ -46,6 +47,7 @@ app = FastAPI(title="RAGForge v2", version="2.3.0", debug=False,
 app.state.accounts = Accounts(state)
 app.middleware("http")(protect)
 app.include_router(auth)
+app.include_router(policies)
 app.include_router(voice)
 
 
@@ -99,18 +101,41 @@ def _ask_stream(key, chat_id, question, store, history, answer_id, language):
 
 
 # ---------- UI / status ----------
+def _screen(user, mobile=False, erase=False):
+    name = "index.html" if user and not erase else "login.html"
+    html = (Path(STATIC_DIR) / name).read_text(encoding="utf-8")
+    title = "PDF workspace" if user else "Sign in or create an account"
+    description = "Upload PDFs, ask questions by voice or text and check cited passages in your saved chats."
+    if mobile:
+        title = "Mobile PDF workspace" if user else "RAGForge Mobile sign-in"
+        description = "Install RAGForge on your phone to ask PDF questions by voice and hear answers with page references."
+        head = (Path(STATIC_DIR) / "mobile-head.html").read_text(encoding="utf-8")
+        html = html.replace("</head>", head + "</head>").replace('href="/" class="brand"', 'href="/mobile" class="brand"')
+    elif erase:
+        title = "Delete account and data"
+        description = "Use your RAGForge password or recovery code to delete your account, uploaded documents and conversations."
+    return HTMLResponse(html.replace("<!-- page metadata -->", page_head(title, description))
+                        .replace("<!-- copyright -->", copyright_line()))
+
+
 @app.get("/")
 def index(request: Request):
-    name = "index.html" if request.state.user else "login.html"
-    return FileResponse(os.path.join(STATIC_DIR, name))
+    return _screen(request.state.user)
 
 
-@app.get("/mobile", response_class=HTMLResponse)
+@app.get("/delete-account")
+def delete_account_page():
+    return _screen(None, erase=True)
+
+
+@app.get("/mobile")
 def mobile(request: Request):
-    name = "index.html" if request.state.user else "login.html"
-    html = (Path(STATIC_DIR) / name).read_text(encoding="utf-8")
-    head = (Path(STATIC_DIR) / "mobile-head.html").read_text(encoding="utf-8")
-    return html.replace("</head>", head + "</head>")
+    return _screen(request.state.user, mobile=True)
+
+
+@app.get("/favicon.ico")
+def favicon():
+    return FileResponse(os.path.join(STATIC_DIR, "icon-192.png"), media_type="image/png")
 
 
 @app.get("/mobile-sw.js")

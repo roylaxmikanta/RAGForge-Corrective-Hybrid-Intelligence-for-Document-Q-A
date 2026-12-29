@@ -9,7 +9,9 @@ from dataclasses import dataclass
 from typing import Literal
 
 from captcha.image import ImageCaptcha
+from captcha.audio import AudioCaptcha
 from v2.accounts import Credentials, digest, normalize
+from v2.policies import policy_response
 from starlette.concurrency import run_in_threadpool
 from dotenv import load_dotenv
 from fastapi import APIRouter, HTTPException, Request
@@ -75,12 +77,12 @@ async def logout(request: Request):
 
 
 def _captcha_code():
-    # Avoid pairs like zero/O and one/I that are hard to distinguish on phones.
-    return "".join(secrets.choice("23456789ABCDEFGHJKMNPQRSTUVWXYZ") for _ in range(5))
+    # The audio and image present the very same single-use challenge.
+    return f"{secrets.randbelow(1000000):06d}"
 
 
 def _picture(code):
-    return ImageCaptcha(width=215, height=78, fonts=None, font_sizes=(42, 46, 50)).generate(code).getvalue()
+    return ImageCaptcha(width=222, height=76, font_sizes=(38, 42, 46)).generate(code).getvalue()
 
 
 def _client(request):
@@ -104,8 +106,20 @@ async def challenge(request: Request):
     return result
 
 
+@auth.get("/auth/audio")
+async def audio_challenge(request: Request):
+    token = request.cookies.get(request.state.prefix + "rf_check", "")
+    expires, code = _pending.get(digest(token), (0, ""))
+    if not code or expires <= time.monotonic():
+        raise HTTPException(400, "Refresh the challenge.")
+    if _throttled(_client(request), "audio", 16) or _throttled("all", "audio", 60):
+        raise HTTPException(429, "Please wait a minute.")
+    data = await run_in_threadpool(AudioCaptcha().generate, code)
+    return Response(bytes(data), media_type="audio/wav")
+
+
 @auth.post("/auth/{action}")
-async def authenticate(request: Request, action: Literal["login", "register", "recover"], form: Credentials):
+async def authenticate(request: Request, action: Literal["login", "register", "recover", "erase"], form: Credentials):
     token = request.cookies.get(request.state.prefix + "rf_check", "")
     expires, code = _pending.pop(digest(token), (0, ""))
     supplied = form.captcha.strip().upper()
@@ -121,10 +135,16 @@ async def authenticate(request: Request, action: Literal["login", "register", "r
     async with _account_lock:
         owner, recovery = await run_in_threadpool(
             request.app.state.accounts.authenticate, action, email, form)
-        if action == "recover":
+        if action in {"recover", "erase"}:
             for k, (_, user) in list(_sessions.items()):
                 if user.owner == owner:
                     _sessions.pop(k, None)
+        if action == "erase":
+            result = JSONResponse({"ok": True})
+            if request.state.user and request.state.user.owner == owner:
+                _cookie(request, result, "ragforge", "", 0)
+            _cookie(request, result, "rf_check", "", 0)
+            return result
         _sessions.pop(request.state.session_key, None)
         sid = secrets.token_urlsafe()
         user = Identity(owner, email, secrets.token_urlsafe())
@@ -159,12 +179,15 @@ async def protect(request: Request, call_next):
         _sessions.pop(key, None)
         user = None
     request.state.user = user
-    signing_in = path in {"/auth/login", "/auth/register", "/auth/recover"}
-    public = signing_in or path in {"/", "/healthz", "/auth/captcha", "/static/styles.css",
+    signing_in = path in {"/auth/login", "/auth/register", "/auth/recover", "/auth/erase"}
+    public = signing_in or path in {"/", "/favicon.ico", "/healthz", "/auth/captcha", "/auth/audio", "/static/styles.css",
+                  "/privacy", "/terms", "/refunds", "/cookies", "/about", "/delete-account", "/licenses",
+                  "/static/preferences.js", "/static/policies.css",
                   "/static/login.js", "/mobile", "/mobile-sw.js", "/static/mobile.js",
                   "/static/mobile.css", "/static/mobile.webmanifest", "/static/icon-192.png",
                   "/static/icon-512.png"}
-    if not user and not public:
+    site_path = request.method in {"GET", "HEAD"} and not path.startswith(("/api/", "/auth/", "/static/", "/chats/"))
+    if not user and not public and not site_path:
         return JSONResponse({"detail": "Sign in first."}, 401, headers={"Cache-Control": "no-store"})
 
     if request.method not in ("GET", "HEAD"):
@@ -189,7 +212,12 @@ async def protect(request: Request, call_next):
             return JSONResponse({"detail": "Request too large or missing fixed length."}, 413)
         if not signing_in and path != "/auth/logout" and _throttled(user.owner, upload, 6 if upload else 30):
             return JSONResponse({"detail": "Try again in one minute."}, 429)
-    response = await call_next(request)
+    if not public and not user and site_path:
+        response = policy_response("404")
+    else:
+        response = await call_next(request)
+        if site_path and response.status_code == 404:
+            response = policy_response("404")
     response.headers["Cache-Control"] = "private, no-store"
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["Permissions-Policy"] = "microphone=(self), camera=(), geolocation=()"

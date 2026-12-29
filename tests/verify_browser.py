@@ -72,9 +72,11 @@ def exercise(browser, mobile):
         def submit_form():
             page.locator("#email").fill(email)
             page.locator("#password").fill("Local synthetic user phrase")
-            page.locator("#captcha").fill("R2G7K")
+            page.locator("#captcha").fill("452813")
             page.locator("#signIn").click()
         page.locator("#registerTab").click()
+        for control in ("#adult","#terms","#processing"):
+            page.locator(control).check()
         submit_form()
         expect(page.locator("#newCode")).to_be_visible()
         assert len(page.locator("#newCode").input_value()) >= 26

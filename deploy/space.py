@@ -16,12 +16,12 @@ def publish(repo):
     if len(volumes) != 1 or not api.bucket_info(volumes[0]["source"]).private:
         raise RuntimeError("Expected a private data bucket")
     files = ["space_app.py", "config.py", "requirements.txt", "LICENSE", "packages.txt"]
-    for pattern in ("rag/*.py", "v2/*.py", "v2/static/*.html", "v2/static/*.css", "v2/static/*.js", "v2/static/*.webmanifest", "v2/static/icon-*.png"):
+    for pattern in ("rag/*.py", "v2/*.py", "v2/static/*.html", "v2/static/*.txt", "v2/static/*.css", "v2/static/*.js", "v2/static/*.webmanifest", "v2/static/icon-*.png"):
         files.extend(p.as_posix() for p in Path(".").glob(pattern))
     ops = [CommitOperationAdd(path_in_repo=f, path_or_fileobj=f) for f in files]
     ops.append(CommitOperationAdd(path_in_repo="README.md", path_or_fileobj="deploy/space.md"))
     return api.create_commit(repo_id=repo, repo_type="space", operations=ops,
-                             parent_commit=info.sha, commit_message="Deploy RAGForge password login, CAPTCHA and better document answers")
+                             parent_commit=info.sha, commit_message="Publish RAGForge privacy controls and accessibility updates")
 
 
 if __name__ == "__main__":

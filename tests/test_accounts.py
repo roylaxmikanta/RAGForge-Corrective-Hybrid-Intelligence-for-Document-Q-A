@@ -31,7 +31,7 @@ class Accounts(unittest.TestCase):
         self.key = Fernet.generate_key()
         db = AppState(self.root, self.key)
         for item in [
-            patch.multiple(hosting, PUBLIC_HOST=HOST, _requests=OrderedDict(), _captcha_code=lambda:"R2G7K"),
+            patch.multiple(hosting, PUBLIC_HOST=HOST, _requests=OrderedDict(), _captcha_code=lambda:"452813"),
             patch.multiple(main, state=db, run_chat=answer),
             patch.object(main.app.state, "accounts", PasswordAccounts(db)),
             patch("v2.state.get_embeddings", return_value=None),
@@ -48,7 +48,7 @@ class Accounts(unittest.TestCase):
         self.assertEqual(pic.headers["content-type"], "image/png")
         self.assertTrue(pic.content.startswith(b"\x89PNG"))
         data = {"email": sub + "@example.org", "password": "Only local account fixtures!",
-                "captcha": "R2G7K", **fields}
+                "captcha": "452813", "adult":True, "terms":True, "processing":True, **fields}
         return client.post("/auth/" + action, headers={"origin": BASE}, json=data)
 
     def login(self, client, sub="A"):
@@ -74,7 +74,7 @@ class Accounts(unittest.TestCase):
         self.assertEqual(self.a.get("/", headers={"host": "evil.invalid"}).status_code, 400)
 
     def test_captcha_binding_one_use_expiry_and_origin(self):
-        data = {"email":"one@example.org", "password":"Not an actual secret", "captcha":"R2G7K"}
+        data = {"email":"one@example.org", "password":"Not an actual secret", "captcha":"452813"}
         def register(client, origin=BASE):
             return client.post("/auth/register", headers={"origin":origin}, json=data)
         self.a.get("/auth/captcha")
@@ -82,7 +82,7 @@ class Accounts(unittest.TestCase):
         self.assertEqual(register(self.a, "https://untrusted.invalid").status_code, 403)
         data["captcha"] = "WRONG"
         self.assertEqual(register(self.a).status_code, 400)
-        data["captcha"] = "R2G7K"
+        data["captcha"] = "452813"
         self.assertEqual(register(self.a).status_code, 400)
         self.a.get("/auth/captcha")
         with patch("v2.hosting.time.monotonic", return_value=10**12):
@@ -119,6 +119,69 @@ class Accounts(unittest.TestCase):
         self.a.headers["X-CSRF-Token"] = self.a.get("/api/me").json()["csrf"]
         self.a.post("/api/chat", json={"message":"private"}).raise_for_status()
         self.assertEqual(len(main.state.history(old)), 1)
+
+    def test_consent_before_account_creation_and_old_sign_in(self):
+        for field in ("adult", "terms", "processing"):
+            self.assertEqual(self.submit(self.a, **{field:False}).status_code, 428)
+        self.assertEqual(list(self.root.rglob("*.account")), [])
+        self.login(self.a)
+        self.assertTrue(main.app.state.accounts._read(hosting.digest("account:a@example.org"))["agreement"]["version"])
+        with patch("v2.accounts.POLICY_VERSION", "new"):
+            self.assertEqual(self.submit(self.b, "login", adult=False).status_code, 428)
+            self.assertEqual(self.b.get("/api/me").status_code, 401)
+            self.submit(self.b, "login").raise_for_status()
+
+    def test_erase_confirmation_credentials_session_and_owner_boundary(self):
+        self.login(self.a)
+        self.login(self.b, "B")
+        for client in (self.a, self.b):
+            client.post("/api/chat", json={"message": "Private"}).raise_for_status()
+        self.assertEqual(self.submit(self.a, "erase").status_code, 400)
+        self.assertEqual(self.submit(self.a, "erase", confirm_delete=True, password="wrong").status_code, 401)
+        self.assertEqual(len(list(self.root.rglob("*.rf"))), 2)
+        account = main.app.state.accounts._read(hosting.digest("account:a@example.org"))
+        old = account["owner"] + "_" + hosting.digest("default")
+        snapshot = main.state._read(old)
+        with TestClient(main.app, base_url=BASE) as other:
+            self.login(other)
+            self.submit(self.a, "erase", confirm_delete=True, adult=False, terms=False, processing=False).raise_for_status()
+            self.assertEqual(other.get("/api/me").status_code, 401)
+        self.assertEqual(self.a.get("/api/me").status_code, 401)
+        self.assertEqual(self.submit(self.a, "login").status_code, 401)
+        self.assertEqual(len(list(self.root.rglob("*.rf"))), 1)
+        self.assertEqual(len(list(self.root.rglob("*.account"))), 1)
+        self.assertEqual(len(self.b.get("/api/history").json()["chats"]), 1)
+        from fastapi import HTTPException
+        with self.assertRaises(HTTPException):
+            main.state._save(old, snapshot)
+
+    def test_recovery_deletion_and_migration_link_retirement(self):
+        key = hosting.digest("account:a@example.org")
+        main.app.state.accounts.grants = {key: {"proof":hosting.digest("private"), "owner":hosting.digest("old")}}
+        code = self.submit(self.a, setup="private").json()["recovery"]
+        self.submit(self.b, "erase", password="", recovery=code, confirm_delete=True).raise_for_status()
+        self.assertEqual(self.submit(self.b, setup="private").status_code, 400)
+        self.submit(self.b).raise_for_status()
+        self.assertNotEqual(main.app.state.accounts._read(key)["owner"], hosting.digest("old"))
+
+    def test_captcha_audio_and_public_pages(self):
+        self.assertEqual(self.a.get("/auth/audio").status_code, 400)
+        self.a.get("/auth/captcha").raise_for_status()
+        wav = self.a.get("/auth/audio").raise_for_status()
+        self.assertEqual(wav.content[:4], b"RIFF")
+        self.assertIn("no-store", wav.headers["cache-control"])
+        self.assertEqual(self.b.get("/auth/audio").status_code, 400)
+        titles = set()
+        for path in ("", "mobile", "privacy", "terms", "cookies", "refunds", "about", "licenses", "delete-account"):
+            body = self.a.get("/"+path).raise_for_status().text
+            self.assertIn('name="description"', body)
+            self.assertIn('rel="icon"', body)
+            titles.add(body.partition("<title>")[2].partition("</title>")[0])
+        self.assertEqual(len(titles), 9)
+        lost = self.a.get("/missing/page")
+        self.assertEqual(lost.status_code, 404)
+        self.assertIn("Page not found", lost.text)
+        self.assertEqual(self.a.get("/api/history").status_code, 401)
 
     def test_no_password_in_validation_error(self):
         private = "secret" * 55

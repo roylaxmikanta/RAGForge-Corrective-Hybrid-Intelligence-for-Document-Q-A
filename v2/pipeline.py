@@ -297,7 +297,7 @@ def run_chat(chat_id, question, store, history, language=None):
                      crag_grade="Matched" if rows else "No evidence", num_chunks_retrieved=len(rows),
                      verifier_result=("Structured explanation" if explanation else "Source excerpts" if rows else "Abstained"),
                      chunks=[dict(source=r["file_name"], page=r["page"], content=r["content"],
-                                  grade="Correct") for r in rows])
+                                  grade="Retrieved") for r in rows])
         trace["timings_ms"]["total_ms"] = round((time.perf_counter() - start) * 1000)
         yield {"type": "result", "route": route, "sources": rows, "language": spoken,
                "requested_language": language, "translated": spoken != source and bool(rows),

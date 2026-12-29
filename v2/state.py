@@ -66,6 +66,7 @@ class AppState:
         self.cipher = Fernet(secret)
         self.lock = threading.RLock()
         self.chats = OrderedDict()
+        self.revoked = set()
 
     def check_storage(self):
         """Verify create, overwrite, read and delete before accepting traffic."""
@@ -100,6 +101,8 @@ class AppState:
         raise HTTPException(503, "Cannot open saved data. Please contact the administrator.")
 
     def _save(self, key, record):
+        if key.split("_", 1)[0] in self.revoked:
+            raise HTTPException(401, "Session ended.")
         path = self._path(key)
         path.parent.mkdir(exist_ok=True)
         record["updatedAt"] = _now()
@@ -137,6 +140,34 @@ class AppState:
                 if changes.get(field) is not None:
                     record[field] = changes[field]
             self._save(key, record)
+
+    def delete_owner(self, owner):
+        """Remove one account from active storage and fence late writes by its old requests."""
+        if not re.fullmatch(r"[0-9a-f]{64}", owner):
+            raise ValueError("Invalid owner")
+        with self.lock:
+            directory = self.root / owner
+            if directory.is_symlink():
+                raise OSError("Unexpected data path")
+            try:
+                files = list(directory.iterdir())
+            except FileNotFoundError:
+                files = []
+            # Never follow paths supplied by a client or recurse outside this namespace.
+            for path in files:
+                if not re.fullmatch(r"[0-9a-f]{64}\.(?:rf|tmp)", path.name):
+                    raise OSError("Unexpected data file")
+            for path in files:
+                path.unlink(missing_ok=True)
+            for key in list(self.chats):
+                if key.startswith(owner + "_"):
+                    self.chats.pop(key)
+            self.revoked.add(owner)
+            try:
+                directory.rmdir()
+            except OSError:
+                # Mounted object stores may not implement empty directory removal.
+                pass
 
     def drop_chat(self, key):
         with self.lock:
@@ -231,6 +262,10 @@ class AppState:
                 return  # Never recreate a deleted chat after an in-flight answer.
             for message in record["messages"]:
                 if message["id"] == answer_id:
+                    # Source excerpts already exist under sources. Do not persist a second copy.
+                    if "debug" in result:
+                        result = {**result, "debug": {k: v for k, v in result["debug"].items()
+                                                    if k not in {"chunks", "normalized_question"}}}
                     message.update(result, content=content, ts=_now(), feedback=None)
                     self._save(key, record)
                     return

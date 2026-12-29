@@ -3,7 +3,9 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <title>RAGForge — Corrective Hybrid RAG</title>
+  <!-- page metadata -->
+  <link rel="stylesheet" href="/static/policies.css" />
+  <script src="/static/preferences.js" defer></script>
   <link rel="stylesheet" href="static/styles.css" />
 </head>
 <body>
@@ -11,16 +13,17 @@
   <div class="app hidden" id="app">
 
     <!-- ============ Sidebar ============ -->
-    <aside class="sidebar" id="sidebar">
+    <button type="button" id="drawerBackdrop" aria-label="Close menu" tabindex="-1"></button>
+    <aside class="sidebar" id="sidebar" aria-label="Chat history">
       <!-- Fixed top: logo, new chat, search -->
       <div class="sb-top">
         <div class="sb-header">
-          <div class="logo"><span class="logo-mark">✦</span><span class="logo-text">RAGForge</span></div>
+          <div class="logo"><a href="/" class="brand" aria-label="RAGForge home"><span class="logo-mark" aria-hidden="true">✦</span><span class="logo-text">RAGForge</span></a></div>
           <div class="sb-header-actions">
             <button class="icon-btn" id="sideToggle" title="Move sidebar left/right" aria-label="Toggle sidebar side">
               <svg viewBox="0 0 24 24" width="18" height="18"><rect x="3" y="4" width="18" height="16" rx="2" fill="none" stroke="currentColor" stroke-width="2"/><path d="M9 4v16" stroke="currentColor" stroke-width="2"/></svg>
             </button>
-            <button class="icon-btn" id="collapseBtn" title="Collapse sidebar" aria-label="Collapse sidebar">
+            <button class="icon-btn" id="collapseBtn" title="Collapse sidebar" aria-label="Close menu">
               <svg viewBox="0 0 24 24" width="18" height="18"><path d="M15 6l-6 6 6 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
             </button>
           </div>
@@ -31,8 +34,8 @@
         <!-- Inline search: the row itself becomes the input -->
         <div class="search-row" id="searchRow">
           <svg class="search-icon" viewBox="0 0 24 24" width="16" height="16"><circle cx="11" cy="11" r="7" fill="none" stroke="currentColor" stroke-width="2"/><path d="M20 20l-3.5-3.5" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
-          <span class="search-label" id="searchLabel">Search chats</span>
-          <input type="text" id="searchInput" class="search-input hidden" placeholder="Search chats..." autocomplete="off" />
+          <button type="button" class="search-label" id="searchLabel">Search chats</button>
+          <input type="text" id="searchInput" aria-label="Search chats" class="search-input hidden" placeholder="Search chats..." autocomplete="off" />
           <button class="search-clear hidden" id="searchClear" title="Clear search" aria-label="Clear search">✕</button>
         </div>
       </div>
@@ -45,31 +48,32 @@
       <!-- Fixed bottom: profile / status -->
       <div class="sb-footer">
         <div class="profile">
-          <div class="avatar" id="avatar">R</div>
+          <div class="avatar" aria-hidden="true" id="avatar"></div>
           <div class="profile-meta">
             <div id="accountEmail"></div>
             <button type="button" id="logout">Sign out</button>
-            <div class="kb-chip" id="kbChip">Knowledge base: —</div>
-            <div class="model-name" id="modelName">—</div>
+            <div class="kb-chip" id="kbChip">Checking documents…</div>
+            <div class="model-name" id="modelName"></div>
           </div>
         </div>
+        <button type="button" id="openPrivacy" aria-haspopup="dialog">Privacy &amp; settings</button>
       </div>
 
       <!-- Drag handle to resize the sidebar (inner edge) -->
-      <div class="sb-resizer" id="sbResizer" title="Drag to resize"></div>
+      <div class="sb-resizer" id="sbResizer" tabindex="0" role="separator" aria-label="Sidebar width" aria-orientation="vertical" aria-valuemin="220" aria-valuemax="480" aria-valuenow="260" title="Drag to resize"></div>
     </aside>
 
     <!-- ============ Main ============ -->
     <main class="main" id="main">
       <header class="topbar">
-        <button class="icon-btn hidden" id="expandBtn" title="Expand sidebar" aria-label="Expand sidebar">
-          <svg viewBox="0 0 24 24" width="18" height="18"><path d="M9 6l6 6-6 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        <button class="icon-btn hidden" id="expandBtn" aria-controls="sidebar" title="Open menu" aria-label="Open menu">
+          <svg viewBox="0 0 24 24" width="18" height="18"><path d="M3 5h18M3 12h18M3 19h18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
         </button>
-        <div class="topbar-title" id="topbarTitle">RAGForge</div>
+        <a class="topbar-title" id="topbarTitle" href="/">RAGForge</a>
 
         <div class="topbar-chat-meta">
           <span class="tb-chat-name" id="tbChatName"></span>
-          <button class="doc-chip" id="docChip">No documents — upload a PDF</button>
+          <button class="doc-chip" id="docChip">Add a PDF</button>
         </div>
 
         <div class="topbar-actions">
@@ -85,22 +89,22 @@
 
       <div class="chat-scroll" id="chatScroll">
         <div class="empty-state" id="emptyState">
-          <div class="sparkle">✦</div>
-          <h1>Ask anything about your documents</h1>
+
+          <h1>Ask a question about your PDF</h1>
           <p class="empty-sub">Upload a PDF, then type or tap the microphone.</p>
-          <div class="empty-drop" id="emptyDrop">
-            <span class="ed-icon">📄</span>
+          <button type="button" class="empty-drop" id="emptyDrop">
+            <span class="ed-icon" aria-hidden="true">PDF</span>
             <span class="ed-title">Upload a PDF to start a chat</span>
             <span class="ed-sub">Click or drag &amp; drop · up to 10 files, 25 MiB total</span>
-            <span class="ed-sub">Use non-sensitive PDFs. Delete a chat to remove its saved data.</span>
-          </div>
+            <span class="ed-sub">Upload only non-sensitive files you have permission to use. Delete the chat to remove its saved data.</span>
+          </button>
         </div>
-        <div class="messages" id="messages"></div>
+        <div class="messages" id="messages" role="log" aria-label="Conversation" aria-relevant="additions"></div>
       </div>
 
       <div class="composer-wrap">
         <form class="composer" id="chatForm">
-          <textarea id="chatInput" maxlength="8192" rows="1" placeholder="Ask anything about your documents..."></textarea>
+          <textarea id="chatInput" aria-label="Question about your documents" maxlength="8192" rows="1" placeholder="Ask a question about your PDF..."></textarea>
           <div class="composer-row">
             <button type="button" class="attach-btn" id="attachBtn" title="Attach PDFs" aria-label="Attach PDFs">
               <svg viewBox="0 0 24 24" width="20" height="20"><path d="M12 5v14M5 12h14" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
@@ -144,32 +148,32 @@
     </main>
 
     <!-- Hidden file input (shared by popover, attach button, drag & drop) -->
-    <input type="file" id="fileInput" accept="application/pdf" multiple hidden />
+    <input type="file" id="fileInput" aria-label="Upload PDF files" accept="application/pdf" multiple hidden />
 
     <!-- ============ Top-bar document popover ============ -->
     <div class="doc-popover hidden" id="docPopover"></div>
 
     <!-- ============ Chat context menu (reused) ============ -->
     <div class="ctx-menu hidden" id="ctxMenu">
-      <button data-act="pin"><span>📌 Pin</span><kbd>P</kbd></button>
-      <button data-act="rename"><span>✏️ Rename</span><kbd>R</kbd></button>
-      <button data-act="delete" class="danger"><span>🗑 Delete</span><kbd>D</kbd></button>
+      <button data-act="pin"><span>Pin</span><kbd>P</kbd></button>
+      <button data-act="rename"><span>Rename</span><kbd>R</kbd></button>
+      <button data-act="delete" class="danger"><span>Delete</span><kbd>D</kbd></button>
     </div>
 
     <!-- ============ Confirm modal ============ -->
-    <div class="modal-backdrop hidden" id="modal">
+    <dialog class="confirm-modal" id="modal" aria-labelledby="confirmTitle">
       <div class="modal">
-        <h3>Delete this chat?</h3>
+        <h3 id="confirmTitle">Delete this chat?</h3>
         <p>This permanently removes the conversation and its uploaded documents.</p>
         <div class="modal-actions">
           <button class="btn-ghost" id="modalCancel">Cancel</button>
           <button class="btn-danger" id="modalConfirm">Delete</button>
         </div>
       </div>
-    </div>
+    </dialog>
 
     <!-- ============ Inspector slide-over ============ -->
-    <div class="inspector-panel" id="inspectorPanel" aria-hidden="true">
+    <div class="inspector-panel" id="inspectorPanel" role="dialog" aria-modal="true" aria-label="Retrieval Inspector" inert aria-hidden="true">
       <div class="inspector-head">
         <h2>Retrieval Inspector</h2>
         <button class="icon-btn" id="inspectorClose" aria-label="Close inspector">
@@ -181,6 +185,17 @@
     <div class="overlay hidden" id="overlay"></div>
   </div>
 
+  <dialog id="privacyDialog" aria-labelledby="privacyTitle">
+    <h2 id="privacyTitle">Privacy &amp; settings</h2>
+    <p>To remove a single conversation, open its chat menu and choose Delete.</p>
+    <nav class="policy-links" aria-label="Policies and account">
+      <a href="/privacy">Privacy</a><a href="/terms">Terms</a><a href="/refunds">Refunds</a>
+      <a href="/cookies">Cookies</a><button type="button" data-storage>Cookie settings</button>
+      <a href="/about">About &amp; contact</a><a href="/delete-account">Delete account</a>
+    </nav>
+    <!-- copyright -->
+    <button class="btn-ghost" type="button" id="closePrivacy">Close</button>
+  </dialog>
   <script src="/static/app.js" defer></script>
   <script src="/static/voice.js" defer></script>
 </body>
