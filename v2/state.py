@@ -1,186 +1,247 @@
-"""Per-chat knowledge bases for RAGForge v2 (diagram block 1: Ingestion).
-
-One FAISS vector index + one BM25 sparse index per chat_id, persisted under
-``data/<chat_id>/`` so they survive a server restart and are loaded lazily on
-first use. Every chunk carries metadata:
-    chat_id, doc_id, file_name, page (0-based, internal), page_number (1-based),
-    chunk_id, char_count
-"""
-
-import os
-import re
+"""Account-scoped encrypted chat records. Rebuild search indexes in memory."""
+from collections import OrderedDict
 import json
-import uuid
-import shutil
-import logging
+import os
+from pathlib import Path
+import re
 import threading
+import time
+import uuid
+import zlib
 
+from cryptography.fernet import Fernet, InvalidToken
+from fastapi import HTTPException
+from langchain_core.documents import Document
 from langchain_community.vectorstores import FAISS
 
-from rag.embeddings import get_embeddings
 from rag.bm25 import BM25Index
+from rag.embeddings import get_embeddings
 from rag.loader import load_and_chunk_pdf
 
-logger = logging.getLogger(__name__)
 
-DATA_DIR = os.environ.get("RAGFORGE_DATA_DIR", "data")
-_lock = threading.Lock()
-
-
-def _safe(chat_id: str) -> str:
-    return re.sub(r"[^a-zA-Z0-9_.-]", "_", chat_id) or "default"
+def _now():
+    return int(time.time() * 1000)
 
 
-def _chat_dir(chat_id: str) -> str:
-    return os.path.join(DATA_DIR, _safe(chat_id))
+def _new(chat_id, name):
+    return dict(id=chat_id, title=name, pinned=False, createdAt=_now(), updatedAt=_now(),
+                messages=[], documents=[], chunks=[])
 
 
 class ChatStore:
-    __slots__ = ("vector_store", "bm25_index", "documents")
+    """Immutable snapshot for a single generation, independent of subsequent edits."""
 
-    def __init__(self):
-        self.vector_store = None
-        self.bm25_index = None
-        self.documents = []  # [{"doc_id","name","size","pages","chunks","status"}]
+    def __init__(self, record):
+        self.documents = record["documents"]
+        chunks = [Document(**chunk) for chunk in record["chunks"]]
+        self.vector_store = FAISS.from_documents(chunks, get_embeddings()) if chunks else None
+        self.bm25_index = BM25Index(chunks) if chunks else None
 
-    def has_documents(self) -> bool:
-        try:
-            return self.vector_store is not None and len(self.vector_store.docstore._dict) > 0
-        except Exception:
-            return self.vector_store is not None
+    def has_documents(self):
+        return self.vector_store is not None
 
     def all_docs(self):
         return list(self.vector_store.docstore._dict.values()) if self.vector_store else []
 
 
 class AppState:
-    def __init__(self):
-        self.chats = {}
-        self.sessions = {}
-        os.makedirs(DATA_DIR, exist_ok=True)
-        logger.info("RAGForge v2 state ready (persisted per-chat under '%s').", DATA_DIR)
+    def __init__(self, root, secret):
+        self.root = Path(root)
+        self.root.mkdir(parents=True, exist_ok=True)
+        self.cipher = Fernet(secret)
+        self.lock = threading.RLock()
+        self.chats = OrderedDict()
 
-    def _meta_path(self, chat_id):
-        return os.path.join(_chat_dir(chat_id), "meta.json")
-
-    def _save(self, chat_id, cs):
-        d = _chat_dir(chat_id)
-        os.makedirs(d, exist_ok=True)
-        if cs.vector_store is not None:
-            cs.vector_store.save_local(d)
-        with open(self._meta_path(chat_id), "w", encoding="utf-8") as f:
-            json.dump(cs.documents, f)
-
-    def _load(self, chat_id):
-        d = _chat_dir(chat_id)
-        if not os.path.isdir(d):
-            return None
-        cs = ChatStore()
-        mp = self._meta_path(chat_id)
-        if os.path.exists(mp):
-            try:
-                with open(mp, encoding="utf-8") as f:
-                    cs.documents = json.load(f)
-            except Exception:
-                cs.documents = []
+    def check_storage(self):
+        """Verify create, overwrite, read and delete before accepting traffic."""
+        key = uuid.uuid4().hex * 2 + "_" + uuid.uuid4().hex * 2
+        record = _new("probe", "probe")
         try:
-            emb = get_embeddings()
-            cs.vector_store = FAISS.load_local(d, emb, allow_dangerous_deserialization=True)
-            cs.bm25_index = BM25Index(cs.all_docs())
-            logger.info("Loaded chat %s from disk (%d chunks, %d docs).",
-                        chat_id, len(cs.all_docs()), len(cs.documents))
-            return cs
-        except Exception as e:
-            logger.warning("Could not load chat %s: %s", chat_id, e)
+            self._save(key, record)
+            record["title"] = "ready"
+            self._save(key, record)
+            if self._read(key)["title"] != "ready":
+                raise RuntimeError("Storage check failed")
+        finally:
+            self.drop_chat(key)
+
+    def _path(self, key):
+        if not re.fullmatch(r"[0-9a-f]{64}_[0-9a-f]{64}", key):
+            raise ValueError("Invalid account or chat")
+        owner, chat = key.split("_")
+        return self.root / owner / (chat + ".rf")
+
+    def _read(self, key):
+        try:
+            raw = self._path(key).read_bytes()
+        except FileNotFoundError:
             return None
+        try:
+            record = json.loads(zlib.decompress(self.cipher.decrypt(raw)))
+            if record.pop("key") == key:
+                return record
+        except (InvalidToken, ValueError, KeyError, zlib.error):
+            pass
+        raise HTTPException(503, "Cannot open saved data. Please contact the administrator.")
 
-    def get_chat(self, chat_id: str) -> ChatStore:
-        with _lock:
-            cs = self.chats.get(chat_id)
-            if cs is None:
-                cs = self._load(chat_id) or ChatStore()
-                self.chats[chat_id] = cs
-            return cs
+    def _save(self, key, record):
+        path = self._path(key)
+        path.parent.mkdir(exist_ok=True)
+        record["updatedAt"] = _now()
+        raw = json.dumps(dict(record, key=key), ensure_ascii=False).encode()
+        encrypted = self.cipher.encrypt(zlib.compress(raw, 3))
+        tmp = path.with_suffix(".tmp")
+        try:
+            tmp.write_bytes(encrypted)
+            tmp.replace(path)
+        finally:
+            tmp.unlink(missing_ok=True)
 
-    def history(self, chat_id):
-        return self.sessions.setdefault(chat_id, [])
+    def history(self, owner):
+        with self.lock:
+            items = []
+            for path in (self.root / owner).glob("*.rf"):
+                record = self._read(owner + "_" + path.stem)
+                if record is not None:
+                    del record["chunks"]
+                    items.append(record)
+            return sorted(items, key=lambda item: item["updatedAt"], reverse=True)
 
-    def set_history(self, chat_id, hist):
-        self.sessions[chat_id] = hist
+    def update(self, key, changes):
+        with self.lock:
+            record = self._read(key)
+            if record is None:
+                raise HTTPException(404, "No such chat.")
+            if "message_id" in changes:
+                target = next((m for m in record["messages"] if m["id"] == changes["message_id"]
+                               and m["role"] == "assistant"), None)
+                if target is None:
+                    raise HTTPException(404, "No such answer.")
+                target["feedback"] = changes.get("feedback")
+            for field in ("title", "pinned"):
+                if changes.get(field) is not None:
+                    record[field] = changes[field]
+            self._save(key, record)
 
-    def drop_chat(self, chat_id):
-        with _lock:
-            self.chats.pop(chat_id, None)
-            self.sessions.pop(chat_id, None)
-            d = _chat_dir(chat_id)
-            if os.path.isdir(d):
-                shutil.rmtree(d, ignore_errors=True)
+    def drop_chat(self, key):
+        with self.lock:
+            self._path(key).unlink(missing_ok=True)
+            self.chats.pop(key, None)
 
-    def has_any_documents(self) -> bool:
-        with _lock:
-            for cs in self.chats.values():
-                if cs.has_documents():
-                    return True
-            if os.path.isdir(DATA_DIR):
-                return any(os.path.isdir(os.path.join(DATA_DIR, n)) for n in os.listdir(DATA_DIR))
-            return False
+    def _index(self, key, record):
+        store = ChatStore(record)
+        self.chats[key] = store
+        self.chats.move_to_end(key)
+        if len(self.chats) > 12:
+            self.chats.popitem(last=False)
+        return store
 
-    def add_documents(self, chat_id, files):
-        """files: list of (path, name, size). Returns list of per-file meta dicts."""
-        with _lock:
-            cs = self.chats.get(chat_id) or self._load(chat_id) or ChatStore()
-            self.chats[chat_id] = cs
-            emb = get_embeddings()
+    def add_documents(self, key, chat_id, files):
+        with self.lock:
+            record = self._read(key) or _new(chat_id, Path(files[0][1]).stem)
             out = []
             for path, name, size in files:
-                chunks = load_and_chunk_pdf(path)
-                if not chunks:
-                    out.append({"doc_id": None, "file_name": name, "size": int(size or 0),
-                                "pages": 0, "chunks": 0, "status": "error",
-                                "message": "No extractable text. This looks scanned — run OCR first."})
+                try:
+                    chunks = load_and_chunk_pdf(path)
+                except Exception:
+                    chunks = []
+                if not chunks or len(chunks) + len(record["chunks"]) > 1500:
+                    message = ("This chat exceeds 1,500 chunks." if chunks else
+                               "Cannot extract text. Check the PDF or run OCR first.")
+                    out.append(dict(file_name=name, status="error", message=message))
                     continue
                 doc_id = uuid.uuid4().hex
-                for i, ch in enumerate(chunks):
-                    pg0 = ch.metadata.get("page", 0)
-                    ch.metadata.update({
-                        "chat_id": chat_id, "doc_id": doc_id, "file_name": name,
-                        "source": name, "page": pg0, "page_number": pg0 + 1,
-                        "chunk_id": f"{doc_id}:{i}", "char_count": len(ch.page_content),
-                    })
-                if cs.vector_store is None:
-                    cs.vector_store = FAISS.from_documents(chunks, emb)
-                    cs.bm25_index = BM25Index(chunks)
-                else:
-                    cs.vector_store.add_documents(chunks)   # incremental add (no full rebuild)
-                    cs.bm25_index.add_documents(chunks)
-                pages = len({c.metadata.get("page", 0) for c in chunks})
-                meta = {"doc_id": doc_id, "name": name, "file_name": name,
-                        "size": int(size or 0), "pages": pages, "chunks": len(chunks), "status": "ready"}
-                cs.documents.append(meta)
+                pages = set()
+                for i, chunk in enumerate(chunks):
+                    page = chunk.metadata.get("page", 0)
+                    pages.add(page)
+                    metadata = dict(doc_id=doc_id, file_name=name, source=name, page=page,
+                                    page_number=page + 1, chunk_id=f"{doc_id}:{i}",
+                                    char_count=len(chunk.page_content))
+                    record["chunks"].append(dict(page_content=chunk.page_content, metadata=metadata))
+                meta = dict(doc_id=doc_id, name=name, file_name=name, size=size, pages=len(pages),
+                            chunks=len(chunks), status="ready")
+                record["documents"].append(meta)
                 out.append(meta)
-                logger.info("Indexed '%s' (doc_id=%s) into chat %s: %d chunks, %d pages.",
-                            name, doc_id, chat_id, len(chunks), pages)
-            self._save(chat_id, cs)
+            if any(m["status"] == "ready" for m in out):
+                self.chats.pop(key, None)
+                self._save(key, record)
             return out
 
-    def remove_document(self, chat_id, doc_id):
-        with _lock:
-            cs = self.chats.get(chat_id) or self._load(chat_id)
-            if cs is None or cs.vector_store is None:
+    def remove_document(self, key, doc_id=None, name=None):
+        with self.lock:
+            record = self._read(key)
+            if not record:
                 return 0
-            remaining = [d for d in cs.all_docs() if d.metadata.get("doc_id") != doc_id]
-            emb = get_embeddings()
-            if remaining:
-                cs.vector_store = FAISS.from_documents(remaining, emb)  # rebuild without doc
-                cs.bm25_index = BM25Index(remaining)                    # rebuild BM25 from remaining
+            docs = record["documents"]
+            doc = next((d for d in docs if d["doc_id"] == doc_id or d["name"] == name), None)
+            if doc:
+                docs.remove(doc)
+                record["chunks"] = [c for c in record["chunks"] if c["metadata"]["doc_id"] != doc["doc_id"]]
+                self.chats.pop(key, None)
+                if docs or record["messages"]:
+                    self._save(key, record)
+                else:
+                    self.drop_chat(key)
+            return len(docs)
+
+    def begin(self, key, chat_id, question, regenerate_id=None):
+        with self.lock:
+            record = self._read(key) or _new(chat_id, question[:48])
+            messages = record["messages"]
+            if regenerate_id:
+                index = next((i for i, m in enumerate(messages) if m["id"] == regenerate_id
+                              and m["role"] == "assistant"), -1)
+                if index < 1 or messages[index - 1]["content"] != question:
+                    raise HTTPException(409, "Reload this chat before retrying.")
+                previous = messages[:index - 1]
+                answer_id = regenerate_id
             else:
-                cs.vector_store = None
-                cs.bm25_index = None
-            cs.documents = [d for d in cs.documents if d.get("doc_id") != doc_id]
-            self.chats[chat_id] = cs
-            self._save(chat_id, cs)
-            logger.info("Removed doc_id=%s from chat %s (%d chunks remain).", doc_id, chat_id, len(remaining))
-            return len(cs.documents)
+                previous = messages[:]
+                answer_id = uuid.uuid4().hex
+                messages.extend([
+                    dict(role="user", id=uuid.uuid4().hex, content=question, ts=_now()),
+                    dict(role="assistant", id=answer_id, content="Answer interrupted. Try again."),
+                ])
+                self._save(key, record)
+            history = [dict(question=q["content"], answer=a["content"], is_fallback=a.get("is_fallback"))
+                       for q, a in zip(previous[::2], previous[1::2]) if a.get("route")]
+            store = self.chats.get(key) or self._index(key, record)
+            return store, history, answer_id
+
+    def finish(self, key, answer_id, content, result):
+        with self.lock:
+            record = self._read(key)
+            if not record:
+                return  # Never recreate a deleted chat after an in-flight answer.
+            for message in record["messages"]:
+                if message["id"] == answer_id:
+                    message.update(result, content=content, ts=_now(), feedback=None)
+                    self._save(key, record)
+                    return
+
+    def reset(self, key):
+        with self.lock:
+            record = self._read(key)
+            if record:
+                record["messages"] = []
+                if record["documents"]:
+                    self._save(key, record)
+                else:
+                    self.drop_chat(key)
 
 
-state = AppState()
+def open_state():
+    root = Path(os.getenv("RAGFORGE_DATA_DIR", ".ragforge/accounts"))
+    secret = os.getenv("RAGFORGE_DATA_KEY")
+    if os.getenv("SPACE_ID"):
+        if not secret or not root.is_dir() or not os.path.ismount(root):
+            raise RuntimeError("Private data volume or RAGFORGE_DATA_KEY is missing.")
+    if not secret:
+        root.mkdir(parents=True, exist_ok=True)
+        path = root / "local.key"
+        if not path.exists():
+            with path.open("xb") as file:
+                file.write(Fernet.generate_key())
+        secret = path.read_bytes()
+    return AppState(root, secret)

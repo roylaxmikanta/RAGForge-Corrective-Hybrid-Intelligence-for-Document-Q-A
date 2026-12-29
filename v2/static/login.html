@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Sign in · RAGForge</title>
+  <link rel="stylesheet" href="/static/styles.css">
+  <script defer src="/static/login.js"></script>
+</head>
+<body class="login-page">
+  <main class="login-card">
+    <div class="logo"><span class="logo-mark">✦</span><span class="logo-text">RAGForge</span></div>
+    <h1>Ask your PDFs.</h1>
+    <p>Sign in to ask questions, check page references and find your past conversations on any device.</p>
+    <p role="alert" id="loginError" hidden></p>
+    <a class="sign-in" id="signIn" href="/auth/login">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="3"/><path d="m3 6 9 7 9-7"/></svg>
+      Sign in with Hugging Face
+    </a>
+    <p class="signup">Use your verified email or <a href="https://huggingface.co/join" target="_blank" rel="noopener noreferrer">create a free account</a>.</p>
+    <div class="data-note">Chats and extracted text are saved to your account. The server processes document text. Use non-sensitive PDFs and delete a chat to remove its saved data.</div>
+  </main>
+</body>
+</html>

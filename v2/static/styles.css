@@ -462,11 +462,37 @@ body.resizing * { cursor: col-resize !important; }
 }
 @media (max-width: 820px) {
   .sidebar { position: fixed; top: 0; height: 100vh; width: 280px; z-index: 75; box-shadow: var(--shadow); }
-  .app.side-right .sidebar { left: 0; right: auto; }
+  .app.side-right .sidebar { left: auto; right: 0; }
   .app:not(.side-right) .sidebar { left: 0; }
   .app.sb-collapsed .sidebar { transform: translateX(-110%); width: 280px; flex-basis: 280px; opacity: 1; }
   .app.side-right.sb-collapsed .sidebar { transform: translateX(110%); }
   .empty-state h1 { font-size: 27px; }
   .main.is-empty .composer-wrap { padding-bottom: 8vh; }
-  .topbar-chat-meta { display: none; }
+  .app, .main, .sidebar, .inspector-panel { height: 100dvh; }
+  .topbar { padding: 10px; gap: 6px; flex-wrap: wrap; }
+  .topbar-actions { margin-left: auto; }
+  .topbar-chat-meta { order: 3; flex: 1 0 100%; }
+  .topbar-chat-meta:not(:has(.doc-chip.has-docs)) { display: none; }
+  .composer-wrap { padding: 8px 12px 14px; }
+  #chatInput { font-size: 16px; }
+  .doc-popover { max-width: calc(100vw - 16px); }
 }
+
+/* Account and sign-in */
+.login-page, .startup { display: grid; place-items: center; height: 100dvh; padding: 20px; overflow: auto; }
+.login-page { background: radial-gradient(ellipse at 50% 0%, #3e322d, var(--sidebar) 67%); }
+.login-card { width: min(100%, 446px); padding: clamp(24px, 6vw, 42px); border: 1px solid #49433f;
+  border-radius: 20px; background: var(--bg); box-shadow: var(--shadow); }
+.login-card h1 { margin: 36px 0 8px; font: normal clamp(32px, 6vw, 44px)/1.15 var(--serif); }
+.login-card p { color: #c3bfb8; margin: 12px 0 26px; }
+.login-card .signup { font-size: 13px; text-align: center; }
+.login-card .signup a { color: var(--text); text-underline-offset: 3px; }
+.login-card #loginError { color: #ffb29c; font-size: 14px; }
+.sign-in { display: flex; align-items: center; justify-content: center; gap: 10px; font-weight: 650;
+  padding: 14px 10px; border-radius: 10px; text-decoration: none; background: #ee9878; color: #271914; }
+.sign-in:hover { background: #ffab8b; }
+.data-note { color: #b4b0a9; border-top: 1px solid var(--border); padding-top: 18px; font-size: 12px; }
+#accountEmail { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
+#logout { border: none; padding: 2px 0; color: var(--accent); background: transparent; cursor: pointer; }
+#logout:hover { text-decoration: underline; }
+.profile .avatar { flex-shrink: 0; }

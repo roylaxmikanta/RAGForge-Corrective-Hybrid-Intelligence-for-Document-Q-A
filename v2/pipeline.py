@@ -87,7 +87,7 @@ def _llm_intent(query, recent):
         intent = json.loads(c).get("intent", "qa")
         return intent if intent in ("summary", "qa", "compare", "followup", "unrelated") else "qa"
     except Exception as e:
-        logger.warning("intent classifier failed: %s", e)
+        logger.warning("Intent classifier failed (%s)", type(e).__name__)
         return "qa"
 
 
@@ -119,6 +119,10 @@ def detect_route(query, store, recent):
                 "fuzzy": fuzzy, "normalized": joined}
 
     intent = _llm_intent(q, recent)
+    # Small classifiers sometimes turn specific factual questions into a summary.
+    # Explicit summary phrases and vague requests were already handled above.
+    if intent == "summary" and tokens and tokens[0] in {"what", "when", "where", "which", "who", "how"}:
+        intent = "qa"
     if intent == "summary":
         route = "summary"
     elif intent == "compare":
@@ -205,7 +209,7 @@ def _large_summary(store, query):
                 batches.append(get_llm().invoke([("system", "Summarize excerpts faithfully; keep key facts."),
                                                  ("human", f"Bullet summary:\n\n{text}")]).content.strip())
             except Exception as e:
-                logger.error("summary batch: %s", e)
+                logger.error("Summary batch failed (%s)", type(e).__name__)
         merged = "\n".join(f"- {b}" for b in batches) or "(no text)"
         sections.append((f, pr, merged))
         sources.append({"file_name": f, "source": f, "page": pr, "content": merged[:200]})
@@ -277,9 +281,6 @@ def run_chat(chat_id, question, store, history):
     small = total_chunks <= SMALL_MAX_CHUNKS or total_chars <= SMALL_MAX_CHARS
     doc_names = [d.get("name") for d in store.documents]
 
-    logger.info("DIAG chat=%s normalized=%r fuzzy=%s intent=%s chunks=%d small=%s route=%s reason=%s",
-                chat_id, decision["normalized"], decision["fuzzy"], decision["intent"],
-                total_chunks, small, route, reason)
     yield {"type": "status", "message": f"Route: {route} · {total_chunks} chunks · small={small}"}
 
     answer_parts, sources = [], []
@@ -296,7 +297,11 @@ def run_chat(chat_id, question, store, history):
 
     try:
         if route == "general_knowledge":
-            yield {"type": "status", "message": "No documents in this chat — general knowledge."}
+            yield {"type": "status", "message": "Answering from general knowledge."}
+            if total_chunks:
+                note = "I couldn't find a document match for this question. Answering from general knowledge.\n\n"
+                answer_parts.append(note)
+                yield {"type": "token", "content": note}
             for tok in fallback_stream(question, recent):
                 answer_parts.append(tok); yield {"type": "token", "content": tok}
             confidence = [100.0, "High", "\U0001F7E2"]
@@ -375,12 +380,16 @@ def run_chat(chat_id, question, store, history):
                         "route": final_route})
         timings["total_ms"] = int((time.time() - t0) * 1000)
         debug["route"] = final_route
+        debug["confidence_score"] = confidence[0]
         logger.info("DONE chat=%s route=%s crag=%s retries=%d total_ms=%d",
                     chat_id, final_route, debug["crag_grade"], debug["retries"], timings["total_ms"])
         yield {"type": "result", "route": final_route, "sources": sources,
                "confidence": {"score": confidence[0], "label": confidence[1]},
                "is_fallback": final_route == "general_knowledge", "debug": debug}
         yield {"type": "done"}
-    except Exception as e:  # noqa: BLE001
-        logger.exception("run_chat failed")
-        yield {"type": "error", "message": str(e)}
+    except Exception as e:
+        logger.warning("Chat failed (%s)", type(e).__name__)
+        message = ("Model quota reached. Please try again later." if (getattr(e, "status_code", None) == 429 or
+                   "Quota" in type(e).__name__)
+                   else "Unable to generate an answer. Please try again later.")
+        yield {"type": "error", "message": message}

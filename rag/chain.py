@@ -72,7 +72,7 @@ def retrieve(query, vector_store, bm25_index=None, k=TOP_K):
     start_time = time.time()
     
     if vector_store is None:
-        logger.info(f"Retrieval skipped: No vector store available for query '{query}'")
+        logger.info("Retrieval skipped because no vector store is available")
         return [], [], (0.0, "Low", "🔴"), {}
 
     status, final_valid, final_all_c, comp_debug = _run_retrieval_pass(query, vector_store, bm25_index, k)
@@ -104,8 +104,7 @@ def retrieve(query, vector_store, bm25_index=None, k=TOP_K):
     logger.info(
         f"Retrieval complete in {elapsed:.2f}s | "
         f"Found {len(final_valid)} valid chunks | "
-        f"Confidence: {confidence[0]}% ({confidence[1]}) | "
-        f"Query: '{query}'"
+        f"Confidence: {confidence[0]}% ({confidence[1]})"
     )
     
     debug_info = {
@@ -164,8 +163,8 @@ def _stream_response(messages):
             if chunk.content:
                 yield chunk.content
     except Exception as e:
-        logger.error(f"LLM Error: {str(e)}")
-        yield f"\n\n⚠️ **LLM Error**: {str(e)}. Please check your API key or network connection."
+        logger.error("Model request failed (%s)", type(e).__name__)
+        raise
 
 def generate_stream(query, context_parts, chat_history=None):
     """Stream LLM response tokens for a RAG query, using chat history."""
@@ -204,7 +203,7 @@ def rewrite_query(query, chat_history=None):
         response = llm.invoke(messages)
         return response.content.strip().strip("'\"")
     except Exception as e:
-        logger.error(f"LLM Error during query rewrite: {str(e)}")
+        logger.error(f"LLM Error during query rewrite: {type(e).__name__}")
         # Graceful fallback: return the original query
         return query
 
@@ -249,7 +248,7 @@ def route_query(query, chat_history=None):
         result = json.loads(content.strip())
         return result.get("action") == "HISTORY_ONLY"
     except Exception as e:
-        logger.error(f"LLM Error during intent routing: {str(e)}")
+        logger.error(f"LLM Error during intent routing: {type(e).__name__}")
         # Graceful fallback: default to retrieval
         return False
 

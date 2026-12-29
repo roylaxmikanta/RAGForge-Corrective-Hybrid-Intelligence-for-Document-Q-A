@@ -61,6 +61,6 @@ Do not output any other text or explanation, ONLY the JSON object.
             
         return status
     except Exception as e:
-        logger.error(f"Error verifying answer: {str(e)}")
+        logger.error(f"Error verifying answer: {type(e).__name__}")
         # If the verifier fails, default to PASS to not interrupt user experience indefinitely
         return "PASS"

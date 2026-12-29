@@ -17,32 +17,46 @@ import json
 import logging
 import tempfile
 
-from fastapi import FastAPI, UploadFile, File, HTTPException
+from fastapi import FastAPI, UploadFile, File, HTTPException, Request
 from fastapi.responses import StreamingResponse, FileResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
-from v2.state import state
+from v2.hosting import auth, chat_key, protect
+from v2.state import open_state
 from v2.pipeline import run_chat
+from config import GROQ_LLM_MODEL
+from rag.llm import LOCAL_MODEL
+from typing import Literal
 
-logging.basicConfig(level=logging.INFO)
+logging.basicConfig(level=logging.WARNING)
 logger = logging.getLogger("ragforge.v2")
+state = open_state()
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 STATIC_DIR = os.path.join(BASE_DIR, "static")
-app = FastAPI(title="RAGForge v2", version="2.2.0")
+app = FastAPI(title="RAGForge v2", version="2.2.0", debug=False,
+              openapi_url=None, redirect_slashes=False)
+app.middleware("http")(protect)
+app.include_router(auth)
+
+
+class Changes(BaseModel):
+    title: str | None = Field(None, min_length=1, max_length=255)
+    pinned: bool | None = None
+    message_id: str | None = Field(None, max_length=64)
+    feedback: Literal["up", "down"] | None = None
 
 
 class AskRequest(BaseModel):
-    question: str
-    history: list = []
-    regenerate: bool = False
+    question: str = Field(max_length=8192)
+    regenerate_id: str | None = Field(None, max_length=64)
 
 
 class ChatRequest(BaseModel):
     session_id: str = "default"
-    message: str = ""
+    message: str = Field(default="", max_length=8192)
 
 
 class DeleteDocRequest(BaseModel):
@@ -54,46 +68,76 @@ def _sse(payload: dict) -> str:
     return f"data: {json.dumps(payload)}\n\n"
 
 
-def _ask_stream(chat_id, question, history):
-    store = state.get_chat(chat_id)
+def _ask_stream(key, chat_id, question, store, history, answer_id):
+    parts = []
     for ev in run_chat(chat_id, question, store, history):
+        if ev["type"] == "token":
+            parts.append(ev["content"])
+        elif ev["type"] == "result":
+            state.finish(key, answer_id, "".join(parts), {k: v for k, v in ev.items() if k != "type"})
+            ev["id"] = answer_id
+        elif ev["type"] == "error":
+            state.finish(key, answer_id, ev["message"], {})
+            ev["id"] = answer_id
         yield _sse(ev)
 
 
 # ---------- UI / status ----------
 @app.get("/")
-def index():
-    return FileResponse(os.path.join(STATIC_DIR, "index.html"))
+def index(request: Request):
+    name = "index.html" if request.state.user else "login.html"
+    return FileResponse(os.path.join(STATIC_DIR, name))
+
+
+@app.get("/healthz")
+def health():
+    return {"app": "RAGForge", "login_required": True}
+
+
+@app.get("/api/history")
+def history(request: Request):
+    return {"chats": state.history(request.state.user.owner)}
+
+
+@app.patch("/chats/{chat_id}")
+def update(request: Request, chat_id: str, req: Changes):
+    state.update(chat_key(request, chat_id), req.model_dump(exclude_unset=True))
+    return {"ok": True}
 
 
 @app.get("/api/status")
-def get_status():
-    return {"documents_loaded": state.has_any_documents(),
-            "active_sessions": len(state.sessions),
-            "model": os.environ.get("GROQ_LLM_MODEL", "openai/gpt-oss-20b")}
+def get_status(request: Request):
+    chats = state.history(request.state.user.owner)
+    return {"app": "RAGForge", "documents_loaded": any(c["documents"] for c in chats),
+            "active_sessions": sum(bool(c["messages"]) for c in chats),
+            "isolated": True, "model": LOCAL_MODEL or GROQ_LLM_MODEL}
 
 
 # ---------- Part B: ingestion ----------
 @app.post("/chats/{chat_id}/documents")
-async def add_documents(chat_id: str, files: list[UploadFile] = File(...)):
-    if not files:
-        raise HTTPException(status_code=400, detail="No files provided.")
+async def add_documents(request: Request, chat_id: str, files: list[UploadFile] = File(...)):
+    key = chat_key(request, chat_id)
+    if not 1 <= len(files) <= 10:
+        raise HTTPException(status_code=400, detail="Upload between 1 and 10 PDFs.")
     tmp_paths = []
     payload = []
     try:
         for f in files:
-            name = f.filename or "upload.pdf"
-            if not name.lower().endswith(".pdf"):
+            name = os.path.basename((f.filename or "upload.pdf").replace("\\", "/"))[:255]
+            content = await f.read()
+            if not name.lower().endswith(".pdf") or b"%PDF-" not in content[:1024]:
                 payload.append({"file_name": name, "status": "error",
                                 "message": "Only PDF files are supported."})
                 continue
-            tmp = tempfile.NamedTemporaryFile(delete=False, suffix=".pdf")
-            tmp.write(await f.read())
-            tmp.close()
-            tmp_paths.append(tmp.name)
+            with tempfile.NamedTemporaryFile(delete=False, suffix=".pdf") as tmp:
+                tmp_paths.append(tmp.name)
+                tmp.write(content)
             payload.append((tmp.name, name, getattr(f, "size", 0) or 0))
-        metas = await run_in_threadpool(state.add_documents, chat_id, payload)
-        return {"chat_id": chat_id, "documents": metas}
+        valid = [item for item in payload if isinstance(item, tuple)]
+        metas = iter(await run_in_threadpool(state.add_documents, key, chat_id, valid) if valid else [])
+        return {"chat_id": chat_id, "documents": [
+            next(metas) if isinstance(item, tuple) else item for item in payload
+        ]}
     finally:
         for p in tmp_paths:
             try:
@@ -103,25 +147,26 @@ async def add_documents(chat_id: str, files: list[UploadFile] = File(...)):
 
 
 @app.delete("/chats/{chat_id}/documents/{doc_id}")
-def delete_document(chat_id: str, doc_id: str):
-    remaining = state.remove_document(chat_id, doc_id)
+def delete_document(request: Request, chat_id: str, doc_id: str):
+    remaining = state.remove_document(chat_key(request, chat_id), doc_id)
     return {"ok": True, "remaining": remaining}
 
 
 @app.delete("/chats/{chat_id}")
-def delete_chat(chat_id: str):
-    state.drop_chat(chat_id)
+def delete_chat(request: Request, chat_id: str):
+    state.drop_chat(chat_key(request, chat_id))
     return {"ok": True}
 
 
 # ---------- Part C: ask ----------
 @app.post("/chats/{chat_id}/ask")
-def ask(chat_id: str, req: AskRequest):
+def ask(request: Request, chat_id: str, req: AskRequest):
     if not req.question.strip():
         raise HTTPException(status_code=400, detail="Question must not be empty.")
-    history = req.history if isinstance(req.history, list) else []
+    key = chat_key(request, chat_id)
+    snapshot = state.begin(key, chat_id, req.question, req.regenerate_id)
     return StreamingResponse(
-        _ask_stream(chat_id, req.question, history),
+        _ask_stream(key, chat_id, req.question, *snapshot),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "Connection": "keep-alive", "X-Accel-Buffering": "no"},
     )
@@ -129,38 +174,33 @@ def ask(chat_id: str, req: AskRequest):
 
 # ---------- Legacy aliases ----------
 @app.post("/api/upload")
-async def legacy_upload(chat_id: str = "default", files: list[UploadFile] = File(...)):
-    return await add_documents(chat_id, files)
+async def legacy_upload(request: Request, chat_id: str = "default", files: list[UploadFile] = File(...)):
+    return await add_documents(request, chat_id, files)
 
 
 @app.post("/api/chat")
-def legacy_chat(req: ChatRequest):
+def legacy_chat(request: Request, req: ChatRequest):
     if not req.message.strip():
         raise HTTPException(status_code=400, detail="Message must not be empty.")
-    history = state.history(req.session_id)
-    return StreamingResponse(_ask_stream(req.session_id, req.message, history),
-                             media_type="text/event-stream",
-                             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+    return ask(request, req.session_id, AskRequest(question=req.message))
 
 
 @app.post("/api/delete_chat")
-def legacy_delete_chat(req: ChatRequest):
-    state.drop_chat(req.session_id)
+def legacy_delete_chat(request: Request, req: ChatRequest):
+    state.drop_chat(chat_key(request, req.session_id))
     return {"ok": True}
 
 
 @app.post("/api/delete_document")
-def legacy_delete_document(req: DeleteDocRequest):
-    store = state.get_chat(req.session_id)
-    doc = next((d for d in store.documents if d.get("name") == req.name), None)
-    if doc:
-        state.remove_document(req.session_id, doc.get("doc_id"))
+def legacy_delete_document(request: Request, req: DeleteDocRequest):
+    key = chat_key(request, req.session_id)
+    state.remove_document(key, name=req.name)
     return {"ok": True}
 
 
 @app.post("/api/reset")
-def reset(req: ChatRequest):
-    state.sessions.pop(req.session_id, None)
+def reset(request: Request, req: ChatRequest):
+    state.reset(chat_key(request, req.session_id))
     return {"ok": True}
 
 
@@ -169,7 +209,7 @@ app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
 def _main():
     import uvicorn
-    uvicorn.run("v2.main:app", host="0.0.0.0", port=8000, reload=False)
+    uvicorn.run("v2.main:app", host="127.0.0.1", port=8000, reload=False)
 
 
 if __name__ == "__main__":

@@ -10,13 +10,15 @@
      GET    /api/status
    ============================================================ */
 
-const LS = { chats: "rf2_chats", current: "rf2_current", settings: "rf2_settings", theme: "rf2_theme" };
-const uid = () => "sess_" + Math.random().toString(36).slice(2) + Date.now().toString(36);
-const MEMORY_WINDOW = 5;
+const LS = { settings: "rf2_settings", theme: "rf2_theme" };
+const uid = () => "sess_" + crypto.randomUUID();
+const mobile = matchMedia("(max-width: 820px)");
+let csrf = "";
 
-let chats = load(LS.chats, []);
-let currentId = load(LS.current, null);
-let settings = load(LS.settings, { sidebarSide: "left", collapsed: false, sidebarWidth: 260 });
+let chats = [];
+let currentId = null;
+let settings = load(LS.settings, { sidebarSide: "left", collapsed: mobile.matches, sidebarWidth: 260 });
+if (mobile.matches) settings.collapsed = true;
 let theme = load(LS.theme, "dark");
 let busy = false, editingId = null, menuChatId = null, pendingConfirm = null, searchActive = false;
 let currentAbort = null;
@@ -26,10 +28,25 @@ function save(k, v) { localStorage.setItem(k, JSON.stringify(v)); }
 function isBlank(c) { return c && !c.messages.length && !(c.documents || []).length; }
 function hasReadyDoc(c) { return !!(c && (c.documents || []).some((d) => d.status === "ready")); }
 
-function persist() {
-  save(LS.chats, chats.filter((c) => !isBlank(c)));
-  save(LS.current, currentId);
-  save(LS.settings, settings);
+function persist() { save(LS.settings, settings); }
+
+async function api(path, options = {}) {
+  const headers = { ...options.headers, "X-CSRF-Token": csrf };
+  const response = await fetch(path, { ...options, headers });
+  if (response.status === 401 || response.status === 403) {
+    app.classList.add("hidden");
+    location.replace("/");
+    throw new Error("Please sign in again.");
+  }
+  return response;
+}
+async function patchChat(id, changes) {
+  try {
+    const response = await api("chats/" + id, { method: "PATCH",
+      headers: { "Content-Type": "application/json" }, body: JSON.stringify(changes) });
+    if (response.ok) return;
+  } catch {}
+  toast("Could not save changes. Refresh to retry.");
 }
 function newChatObj() {
   const t = Date.now();
@@ -37,26 +54,7 @@ function newChatObj() {
            documents: [], messages: [], status: "empty" };
 }
 
-chats = chats.map((c) => {
-  const created = c.createdAt || Date.now();
-  const lastMsg = (Array.isArray(c.messages) && c.messages.length)
-    ? (c.messages[c.messages.length - 1].ts || created) : created;
-  return {
-    id: c.id || uid(), title: c.title || "New chat", createdAt: created,
-    updatedAt: c.updatedAt || lastMsg || created,
-    pinned: !!c.pinned, documents: Array.isArray(c.documents) ? c.documents : [],
-    status: c.status || (c.documents && c.documents.length ? "ready" : "empty"),
-    messages: (Array.isArray(c.messages) ? c.messages : []).map((m) => Object.assign({ id: m.id || uid() }, m)),
-  };
-});
 function currentChat() { return chats.find((c) => c.id === currentId) || null; }
-
-(function ensureChat() {
-  if (!chats.some((c) => c.id === currentId)) {
-    if (chats.length) currentId = chats[0].id;
-    else { const c = newChatObj(); chats = [c]; currentId = c.id; }
-  }
-})();
 
 /* ---------------- DOM ---------------- */
 const $ = (id) => document.getElementById(id);
@@ -170,10 +168,14 @@ function chatItemHtml(c) {
   const status = c.status === "indexing" ? " ⏳" : "";
   return `<div class="chat-item${active}" data-id="${c.id}"><span class="ci-title">${escapeHtml(c.title)}${status}</span>${badge}<button class="ci-menu-btn" title="More">⋯</button></div>`;
 }
-function selectChat(id) { if (busy) abortStream(); stopSpeech(); currentId = id; persist(); renderChats(); renderMessages(); closeChatMenu(); }
+function selectChat(id) { if (busy) abortStream(); stopSpeech(); currentId = id; persist(); renderChats(); renderMessages(); closeChatMenu(); hideMobileSidebar(); }
+function hideMobileSidebar() {
+  if (mobile.matches) { settings.collapsed = true; applyLayout(); $("expandBtn").classList.remove("hidden"); }
+}
 
 /* ---------------- New chat (blank, not saved until a doc arrives) ---------------- */
 function newChat() {
+  hideMobileSidebar();
   abortStream(); stopSpeech();
   const blank = chats.find(isBlank);
   if (blank) { currentId = blank.id; persist(); renderChats(); renderMessages(); scrollChatsTop(); chatInput.focus(); return; }
@@ -184,8 +186,11 @@ function newChat() {
 function mountRenameInput(id) {
   const el = chatListEl.querySelector(`.chat-item[data-id="${id}"]`); if (!el) return;
   const titleEl = el.querySelector(".ci-title"); const c = chats.find((x) => x.id === id);
-  const input = document.createElement("input"); input.className = "ci-title-input"; input.value = c.title; titleEl.replaceWith(input); input.focus(); input.select();
-  const commit = () => { c.title = input.value.trim() || "New chat"; editingId = null; persist(); renderChats(); };
+  const input = document.createElement("input"); input.className = "ci-title-input"; input.maxLength = 255; input.value = c.title; titleEl.replaceWith(input); input.focus(); input.select();
+  const commit = () => {
+    if (editingId !== id) return; // Enter and Escape can also fire blur during the redraw.
+    c.title = input.value.trim() || "New chat"; editingId = null; patchChat(id, { title: c.title }); renderChats();
+  };
   input.addEventListener("click", (e) => e.stopPropagation());
   input.addEventListener("keydown", (e) => { e.stopPropagation(); if (e.key === "Enter") { e.preventDefault(); commit(); } else if (e.key === "Escape") { editingId = null; renderChats(); } });
   input.addEventListener("blur", commit);
@@ -197,7 +202,7 @@ function openChatMenu(id, a) { menuChatId = id; const c = chats.find((x) => x.id
 function outsideChatMenu(e) { if (!ctxMenu.contains(e.target)) closeChatMenu(); }
 function closeChatMenu() { ctxMenu.classList.add("hidden"); menuChatId = null; document.removeEventListener("click", outsideChatMenu); }
 ctxMenu.addEventListener("click", (e) => { const b = e.target.closest("button"); if (!b) return; const act = b.dataset.act, id = menuChatId; closeChatMenu(); if (act === "pin") pinChat(id); else if (act === "rename") { editingId = id; renderChats(); } else if (act === "delete") askDeleteChat(id); });
-function pinChat(id) { const c = chats.find((x) => x.id === id); if (c) { c.pinned = !c.pinned; persist(); renderChats(); } }
+function pinChat(id) { const c = chats.find((x) => x.id === id); if (c) { c.pinned = !c.pinned; patchChat(id, { pinned: c.pinned }); renderChats(); } }
 
 function showModal(title, msg, fn) { modal.querySelector("h3").textContent = title; modal.querySelector("p").textContent = msg; pendingConfirm = fn; modal.classList.remove("hidden"); }
 function closeModal() { modal.classList.add("hidden"); pendingConfirm = null; }
@@ -205,17 +210,19 @@ function askDeleteChat(id) { showModal("Delete this chat?", "This permanently re
 function askDeleteDoc(chatId, doc) { showModal("Delete document?", `Delete ${doc.name}? This removes its chunks from this chat.`, () => deleteDoc(chatId, doc)); }
 
 async function deleteChat(id) {
-  try { await fetch(`/chats/${id}`, { method: "DELETE" }); } catch {}
+  try { if (!(await api(`chats/${id}`, { method: "DELETE" })).ok) throw new Error(); }
+  catch { toast("Could not delete this chat. Try again."); return; }
   chats = chats.filter((c) => c.id !== id);
   if (currentId === id) { const next = chats.find((c) => !isBlank(c)) || null; if (next) currentId = next.id; else { const c = newChatObj(); chats = [c]; currentId = c.id; } }
-  persist(); renderChats(); renderMessages();
+  persist(); renderChats(); renderMessages(); refreshStatus();
 }
 async function deleteDoc(chatId, doc) {
   const c = chats.find((x) => x.id === chatId); if (!c) return;
-  try { await fetch(`/chats/${chatId}/documents/${doc.doc_id}`, { method: "DELETE" }); } catch {}
+  try { if (doc.doc_id && !(await api(`chats/${chatId}/documents/${doc.doc_id}`, { method: "DELETE" })).ok) throw new Error(); }
+  catch { toast("Could not delete this document. Try again."); return; }
   c.documents = c.documents.filter((d) => d !== doc);
   if (!c.documents.length) { c.status = "empty"; setStatus("Upload a PDF to continue"); }
-  persist(); renderChats(); renderMessages(); renderTopbar();
+  persist(); renderChats(); renderMessages(); renderTopbar(); refreshStatus();
   if (!docPopover.classList.contains("hidden")) renderPopover();
 }
 
@@ -246,7 +253,7 @@ async function uploadFiles(files) {
   const fd = new FormData(); arr.forEach((f) => fd.append("files", f));
   const target = chats.find((c) => c.id === chatId); // re-resolve by captured id
   try {
-    const r = await fetch(`/chats/${chatId}/documents`, { method: "POST", body: fd });
+    const r = await api(`chats/${chatId}/documents`, { method: "POST", body: fd });
     if (!r.ok) throw new Error("HTTP " + r.status);
     const data = await r.json();
     const metas = (data.documents || []).map((m) => ({ doc_id: m.doc_id, name: m.file_name, size: m.size, pages: m.pages, status: m.status, message: m.message }));
@@ -361,8 +368,8 @@ function buildActions(m, idx) {
   const mk = (cls, svg, title, fn) => { const b = document.createElement("button"); b.className = "msg-icon-btn " + cls; b.title = title; b.innerHTML = svg; b.addEventListener("click", fn); return b; };
   const copyBtn = mk("copy", ICONS.copy, "Copy", () => { navigator.clipboard?.writeText(m.content || ""); copyBtn.innerHTML = ICONS.check; copyBtn.classList.add("done"); setTimeout(() => { copyBtn.innerHTML = ICONS.copy; copyBtn.classList.remove("done"); }, 1500); });
   const speakBtn = mk("speak", ICONS.speaker, "Read aloud", () => toggleSpeech(m, speakBtn)); if (!("speechSynthesis" in window)) speakBtn.style.display = "none";
-  const upBtn = mk("thumbs up", ICONS.up, "Good response", () => { m.feedback = m.feedback === "up" ? null : "up"; persist(); refreshFeedback(m, actions); });
-  const downBtn = mk("thumbs down", ICONS.down, "Bad response", () => { m.feedback = m.feedback === "down" ? null : "down"; persist(); refreshFeedback(m, actions); });
+  const upBtn = mk("thumbs up", ICONS.up, "Good response", () => { m.feedback = m.feedback === "up" ? null : "up"; patchChat(currentId, { message_id: m.id, feedback: m.feedback }); refreshFeedback(m, actions); });
+  const downBtn = mk("thumbs down", ICONS.down, "Bad response", () => { m.feedback = m.feedback === "down" ? null : "down"; patchChat(currentId, { message_id: m.id, feedback: m.feedback }); refreshFeedback(m, actions); });
   const regenBtn = mk("regen", ICONS.regen, "Regenerate", () => regenerate(idx));
   actions.append(copyBtn, speakBtn, upBtn, downBtn, regenBtn); refreshFeedback(m, actions); return actions;
 }
@@ -370,19 +377,8 @@ function refreshFeedback(m, a) { a.querySelector(".up")?.classList.toggle("activ
 
 /* ---------------- Ask (streaming) ---------------- */
 function abortStream() { if (currentAbort) { try { currentAbort.abort(); } catch {} currentAbort = null; } }
-function buildHistory(messages) {
-  const out = [];
-  for (let i = 0; i < messages.length; i++) {
-    if (messages[i].role === "user") {
-      const a = messages[i + 1];
-      if (a && a.role === "assistant" && a.content && !a.pending) { out.push({ question: messages[i].content, answer: a.content }); i++; }
-    }
-  }
-  return out.slice(-MEMORY_WINDOW);
-}
-async function streamAsk(chatId, question, history, onEvent) {
-  currentAbort = new AbortController();
-  const res = await fetch(`/chats/${chatId}/ask`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ question, history, regenerate: false }), signal: currentAbort.signal });
+async function streamAsk(chatId, question, regenerate_id, onEvent) {
+  const res = await api(`chats/${chatId}/ask`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ question, regenerate_id }), signal: currentAbort.signal });
   if (!res.ok || !res.body) throw new Error("Request failed: " + res.status);
   const reader = res.body.getReader(); const dec = new TextDecoder(); let buf = "";
   while (true) { const { done, value } = await reader.read(); if (done) break; buf += dec.decode(value, { stream: true }); let i; while ((i = buf.indexOf("\n\n")) >= 0) { const f = buf.slice(0, i); buf = buf.slice(i + 2); const line = f.split("\n").find((l) => l.startsWith("data:")); if (line) { try { onEvent(JSON.parse(line.slice(5).trim())); } catch {} } } }
@@ -405,15 +401,16 @@ function showRetry(chatId, files, msg) {
 }
 function scrollChatsTop() { if (sbChats) sbChats.scrollTop = 0; }
 
-async function runAssistant(chat, userText) {
+async function runAssistant(chat, userText, idx = chat.messages.length) {
+  const oldId = chat.messages[idx]?.id;
   const asst = { id: uid(), role: "assistant", content: "", sources: [], route: undefined, confidence: null, debug: null, pending: true };
-  chat.messages.push(asst); setBusy(true); renderMessages();
-  const idx = chat.messages.length - 1;
+  chat.messages[idx] = asst; setBusy(true); renderMessages();
   const contentEl = () => messagesEl.children[idx]?.querySelector(".msg-content");
-  const history = buildHistory(chat.messages.slice(0, idx));
-  const myAbort = currentAbort;
+  const myAbort = new AbortController();
+  currentAbort = myAbort;
   try {
-    await streamAsk(chat.id, userText, history, (ev) => {
+    await streamAsk(chat.id, userText, oldId, (ev) => {
+      if (ev.id) asst.id = ev.id;
       if (ev.type === "status") setStatus(ev.message);
       else if (ev.type === "token") { asst.content += ev.content; const el = contentEl(); if (el) { el.classList.remove("cursor"); el.innerHTML = renderMarkdown(asst.content); el.classList.add("cursor"); } chatScroll.scrollTop = chatScroll.scrollHeight; }
       else if (ev.type === "result") { asst.sources = ev.sources || []; asst.route = ev.route; asst.is_fallback = ev.is_fallback; asst.confidence = ev.confidence; asst.debug = ev.debug; }
@@ -423,9 +420,11 @@ async function runAssistant(chat, userText) {
   } catch (err) {
     if (!myAbort || !myAbort.signal.aborted) asst.content = "⚠️ " + err.message;
   } finally {
-    if (myAbort) myAbort = null;
-    asst.pending = false; chat.updatedAt = Date.now(); setBusy(false); persist(); renderChats(); renderMessages();
-    if (asst.debug) renderInspector(asst.debug);
+    asst.pending = false; chat.updatedAt = Date.now();
+    if (currentAbort === myAbort) currentAbort = null;
+    if (!currentAbort) setBusy(false);
+    persist(); renderChats(); renderMessages();
+    if (asst.debug && currentId === chat.id) renderInspector(asst.debug);
   }
 }
 
@@ -446,8 +445,7 @@ async function regenerate(idx) {
   if (ui < 0) return;
   stopSpeech(); abortStream();
   const userText = chat.messages[ui].content;
-  chat.messages = chat.messages.slice(0, ui + 1);
-  persist(); await runAssistant(chat, userText);
+  await runAssistant(chat, userText, idx);
 }
 
 /* ---------------- Inspector ---------------- */
@@ -477,7 +475,7 @@ function openInspector() { const last = currentChat()?.messages.slice().reverse(
 function closeInspector() { inspectorPanel.classList.remove("open"); inspectorPanel.setAttribute("aria-hidden", "true"); overlay.classList.remove("show"); setTimeout(() => overlay.classList.add("hidden"), 200); }
 
 /* ---------------- Status / theme / layout ---------------- */
-async function refreshStatus() { try { const d = await fetch("/api/status").then((r) => r.json()); if (d.documents_loaded) { kbChip.textContent = "Knowledge base: Ready"; kbChip.className = "kb-chip ready"; } else { kbChip.textContent = "Knowledge base: Empty"; kbChip.className = "kb-chip empty"; } const m = d.model || "openai/gpt-oss-20b"; modelName.textContent = m; modelChip.textContent = m; } catch {} }
+async function refreshStatus() { try { const d = await api("api/status").then((r) => r.json()); if (d.documents_loaded) { kbChip.textContent = "Knowledge base: Ready"; kbChip.className = "kb-chip ready"; } else { kbChip.textContent = "Knowledge base: Empty"; kbChip.className = "kb-chip empty"; } const m = d.model || "openai/gpt-oss-20b"; modelName.textContent = m; modelChip.textContent = m; } catch {} }
 function applyTheme(t) { document.documentElement.setAttribute("data-theme", t); theme = t; save(LS.theme, t); }
 function applyLayout() { app.classList.toggle("side-right", settings.sidebarSide === "right"); app.classList.toggle("sb-collapsed", !!settings.collapsed); app.style.setProperty("--sb-width", clampW(settings.sidebarWidth || DEF_SB) + "px"); }
 
@@ -506,9 +504,50 @@ document.addEventListener("keydown", (e) => {
   const k = e.key.toLowerCase(); if (k === "p") { e.preventDefault(); const id = menuChatId; closeChatMenu(); pinChat(id); } else if (k === "r") { e.preventDefault(); const id = menuChatId; closeChatMenu(); editingId = id; renderChats(); } else if (k === "d") { e.preventDefault(); const id = menuChatId; closeChatMenu(); askDeleteChat(id); }
 });
 
-/* ---------------- Init ---------------- */
-applyTheme(theme); applyLayout(); initResizer();
-window.addEventListener("beforeunload", stopSpeech);
-if (settings.collapsed) $("expandBtn").classList.remove("hidden");
-renderChats(); renderMessages(); refreshStatus(); updateComposer();
-persist();
+
+/* ---------------- Account ---------------- */
+const channel = "BroadcastChannel" in window ? new BroadcastChannel("rf-session") : null;
+function leaveWorkspace() {
+  stopSpeech();
+  abortStream();
+  document.body.replaceChildren();
+  location.replace("/");
+}
+if (channel) channel.onmessage = leaveWorkspace;
+$("logout").addEventListener("click", async () => {
+  try {
+    if (!(await api("/auth/logout", { method: "POST" })).ok) throw new Error();
+    channel?.postMessage("logout");
+    leaveWorkspace();
+  } catch { toast("Sign out failed. Check your connection and try again."); }
+});
+async function checkSession() {
+  if (!csrf || document.hidden) return;
+  try {
+    const me = await api("/api/me");
+    if (!me.ok || (await me.json()).csrf !== csrf) leaveWorkspace();
+  } catch { app.classList.add("hidden"); $("startup").classList.remove("hidden"); return; }
+  app.classList.remove("hidden");
+  $("startup").classList.add("hidden");
+}
+window.addEventListener("pageshow", (e) => { if (e.persisted) leaveWorkspace(); });
+window.addEventListener("pagehide", () => { stopSpeech(); app.classList.add("hidden"); });
+async function init() {
+  const me = await (await api("/api/me")).json();
+  csrf = me.csrf;
+  $("accountEmail").textContent = $("accountEmail").title = me.email;
+  $("avatar").textContent = me.email[0].toUpperCase();
+  const response = await api("/api/history");
+  if (!response.ok) throw new Error();
+  chats = (await response.json()).chats;
+  if (!chats.length) chats.push(newChatObj());
+  currentId = chats[0].id;
+  applyTheme(theme); applyLayout(); initResizer();
+  if (settings.collapsed) $("expandBtn").classList.remove("hidden");
+  $("startup").classList.add("hidden");
+  app.classList.remove("hidden");
+  renderChats(); renderMessages(); refreshStatus(); updateComposer();
+  document.addEventListener("visibilitychange", checkSession);
+  setInterval(checkSession, 60000);
+}
+init().catch(() => { $("startup").textContent = "Could not load your history. Refresh the page to retry."; });

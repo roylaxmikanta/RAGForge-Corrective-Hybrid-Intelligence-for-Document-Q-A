@@ -15,7 +15,7 @@ def get_reranker():
     """Return a singleton CrossEncoder instance."""
     global _reranker
     if _reranker is None:
-        _reranker = CrossEncoder(RERANKER_MODEL)
+        _reranker = CrossEncoder(RERANKER_MODEL, device="cpu")
     return _reranker
 
 

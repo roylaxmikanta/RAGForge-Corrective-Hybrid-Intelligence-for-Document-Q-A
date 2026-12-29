@@ -57,7 +57,7 @@ Output ONLY the JSON object. Do not include markdown blocks or any other text.
             
         return result
     except Exception as e:
-        logger.error(f"Error grading document: {str(e)}")
+        logger.error(f"Error grading document: {type(e).__name__}")
         return {
             "label": "Ambiguous",
             "explanation": "Failed to parse or generate grade.",

@@ -4,10 +4,11 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>RAGForge — Corrective Hybrid RAG</title>
-  <link rel="stylesheet" href="/static/styles.css" />
+  <link rel="stylesheet" href="static/styles.css" />
 </head>
 <body>
-  <div class="app" id="app">
+  <div id="startup" class="startup" role="status">Loading your chats...</div>
+  <div class="app hidden" id="app">
 
     <!-- ============ Sidebar ============ -->
     <aside class="sidebar" id="sidebar">
@@ -44,8 +45,10 @@
       <!-- Fixed bottom: profile / status -->
       <div class="sb-footer">
         <div class="profile">
-          <div class="avatar">R</div>
+          <div class="avatar" id="avatar">R</div>
           <div class="profile-meta">
+            <div id="accountEmail"></div>
+            <button type="button" id="logout">Sign out</button>
             <div class="kb-chip" id="kbChip">Knowledge base: —</div>
             <div class="model-name" id="modelName">—</div>
           </div>
@@ -88,7 +91,8 @@
           <div class="empty-drop" id="emptyDrop">
             <span class="ed-icon">📄</span>
             <span class="ed-title">Upload a PDF to start a chat</span>
-            <span class="ed-sub">click or drag &amp; drop · multiple files</span>
+            <span class="ed-sub">Click or drag &amp; drop · up to 10 files, 25 MiB total</span>
+            <span class="ed-sub">Use non-sensitive PDFs. Delete a chat to remove its saved data.</span>
           </div>
         </div>
         <div class="messages" id="messages"></div>
@@ -96,7 +100,7 @@
 
       <div class="composer-wrap">
         <form class="composer" id="chatForm">
-          <textarea id="chatInput" rows="1" placeholder="Ask anything about your documents..."></textarea>
+          <textarea id="chatInput" maxlength="8192" rows="1" placeholder="Ask anything about your documents..."></textarea>
           <div class="composer-row">
             <button type="button" class="attach-btn" id="attachBtn" title="Attach PDFs" aria-label="Attach PDFs">
               <svg viewBox="0 0 24 24" width="20" height="20"><path d="M12 5v14M5 12h14" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
@@ -154,6 +158,6 @@
     <div class="overlay hidden" id="overlay"></div>
   </div>
 
-  <script src="/static/app.js"></script>
+  <script src="static/app.js"></script>
 </body>
 </html>

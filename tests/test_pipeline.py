@@ -13,8 +13,13 @@ import json
 import uuid
 import urllib.request
 import urllib.error
+import http.cookiejar
+from urllib.parse import urlsplit, parse_qs
 
 BASE = os.environ.get("RAGFORGE_URL", "http://127.0.0.1:8080")
+BASE = BASE.rstrip("/")
+client = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+client.addheaders = [("ngrok-skip-browser-warning", "1")]
 
 
 def upload(chat_id, path):
@@ -25,7 +30,7 @@ def upload(chat_id, path):
     req = urllib.request.Request(BASE + f"/chats/{chat_id}/documents", data=body,
                                  headers={"Content-Type": f"multipart/form-data; boundary={b}"})
     try:
-        return json.load(urllib.request.urlopen(req, timeout=300))
+        return json.load(client.open(req, timeout=300))
     except urllib.error.HTTPError as e:
         return {"error": f"HTTP {e.code}: {e.read().decode()[:200]}"}
 
@@ -34,7 +39,7 @@ def ask(chat_id, q, history=None):
     data = json.dumps({"question": q, "history": history or [], "regenerate": False}).encode()
     req = urllib.request.Request(BASE + f"/chats/{chat_id}/ask", data=data, headers={"Content-Type": "application/json"})
     route, sources, text, debug, buf = None, [], "", {}, ""
-    for raw in urllib.request.urlopen(req, timeout=300):
+    for raw in client.open(req, timeout=300):
         buf += raw.decode("utf-8")
         while "\n\n" in buf:
             f, buf = buf.split("\n\n", 1)
@@ -48,13 +53,21 @@ def ask(chat_id, q, history=None):
 
 def names(r): return [os.path.basename(str(s.get("file_name") or s.get("source") or "")) for s in r["sources"]]
 def delete_chat(c):
-    try: urllib.request.urlopen(urllib.request.Request(BASE + f"/chats/{c}", method="DELETE"), timeout=60)
+    try: client.open(urllib.request.Request(BASE + f"/chats/{c}", method="DELETE"), timeout=60)
     except Exception: pass
 
 
 def main():
     if len(sys.argv) < 2:
         print("Usage: python tests/test_pipeline.py <tiny.pdf> [second.pdf]"); sys.exit(2)
+    from httpx import Client
+    if urlsplit(BASE).hostname != "127.0.0.1":
+        raise ValueError("Use the local test server")
+    with Client(base_url=BASE, trust_env=False) as session:
+        state = parse_qs(urlsplit(session.get("/auth/login").headers["location"]).query)["state"][0]
+        session.get("/auth/callback", params=dict(code="pipeline", state=state))
+        client.addheaders += [("Cookie", "ragforge=" + session.cookies["ragforge"]),
+                              ("X-CSRF-Token", session.get("/api/me").json()["csrf"])]
     tiny = sys.argv[1]; second = sys.argv[2] if len(sys.argv) > 2 else None
     a, b, e = "A_" + uuid.uuid4().hex[:8], "B_" + uuid.uuid4().hex[:8], "E_" + uuid.uuid4().hex[:8]
     R = []

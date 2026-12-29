@@ -1,230 +1,78 @@
-<div align="center">
+# RAGForge
 
-# ⚡ RAGForge: Corrective Hybrid Search RAG Assistant
+**[Open RAGForge](https://kantalaxmiroy-ragforge.hf.space/)** · [Space](https://huggingface.co/spaces/kantalaxmiroy/ragforge) · [Setup](#local-setup) · [Tests](#verification)
 
-**Corrective Hybrid-Intelligence Retrieval-Augmented Generation for Multi-Document Q&A**
+Ask questions about one or more text-based PDFs. Answers include page references. Open **Inspector** to see routing, retrieved passages and grading decisions.
 
-[![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-blue.svg?logo=python&logoColor=white)](https://www.python.org/)
-[![Streamlit](https://img.shields.io/badge/UI-Streamlit-FF4B4B.svg?logo=streamlit&logoColor=white)](https://streamlit.io/)
-[![LangChain](https://img.shields.io/badge/Framework-LangChain-1C3C3C.svg?logo=langchain&logoColor=white)](https://www.langchain.com/)
-[![Groq](https://img.shields.io/badge/LLM-Groq%20Llama%203.3--70B-F05032.svg)](https://groq.com/)
-[![FAISS](https://img.shields.io/badge/Vector%20DB-FAISS-00599C.svg)](https://github.com/facebookresearch/faiss)
-[![RAGAS](https://img.shields.io/badge/Evaluation-RAGAS-8A2BE2.svg)](https://github.com/explodinggradients/ragas)
+## Using the app
 
-</div>
+1. Open the direct app link in a new tab. Choose **Sign in with Hugging Face**. Use a free account with a verified email and allow email access.
+2. Upload PDFs and ask a question. Scanned pages need OCR first.
+3. Search previous questions and answers with **Search chats** or Ctrl+K. The sidebar shows the signed-in email. Open it with the menu button on a phone.
+4. Sign in with the same account on another device to recover saved chats. Use **Sign out** on shared devices. This ends the app session. Sign out of Hugging Face separately if the browser is shared.
 
----
+## Privacy and limits
 
-## 📌 Table of Contents
-- [Overview](#-overview)
-- [Key Features](#-key-features)
-- [System Architecture](#-system-architecture)
-- [Tech Stack](#-tech-stack)
-- [Project Directory Structure](#-project-directory-structure)
-- [Quick Start Guide](#-quick-start-guide)
-- [Configuration Reference](#-configuration-reference)
-- [Evaluation Suite (RAGAS)](#-evaluation-suite-ragas)
-- [Future Roadmap](#-future-roadmap)
-- [Author](#-author)
+- Use non-sensitive PDFs. The server processes document text, questions and replies. It removes temporary uploads after processing. Chat records include extracted text, citations, message history, document names and inspector data. Removing a PDF keeps existing replies and citations. Delete the whole chat to remove its saved record.
+- The hosted app uses [Hugging Face OAuth](https://huggingface.co/docs/hub/spaces-oauth) with PKCE and checks email verification. History is scoped to the provider's stable account ID. Anonymous browser data from older versions is never assigned to a new user. Only layout and theme preferences are written to browser storage.
+- Records are encrypted on the server using Fernet and stored in a [private mounted bucket](https://huggingface.co/docs/hub/spaces-storage). The server has the decryption key. The app keeps short-lived sessions in memory. After a restart, sign in again. Never publish the data bucket, keys or local runtime folder.
+- The Space uses [ZeroGPU](https://huggingface.co/docs/hub/spaces-zerogpu) with Qwen2.5-0.5B-Instruct and no paid API fallback. When a GPU is unavailable the same model runs on the server CPU. Cold starts, queues and CPU generation can delay answers. Check important facts against the source pages. The small model can miss details, especially in long documents.
+- Each request allows up to ten PDFs and 25 MiB including multipart overhead. A chat holds up to 1,500 text chunks. Per account, the app limits uploads to six requests and other edits or questions to thirty requests per minute.
 
----
+## How it works
 
-## 📖 Overview
+FastAPI serves the UI and streams responses over server-sent events. The server reconstructs per-chat FAISS and BM25 indexes from encrypted text. MiniLM, reciprocal rank fusion, reranking and corrective grading help answer questions about large documents. Small documents use full-text prompts. The most recent five turns supply conversational context. The sidebar searches the entire saved history.
 
-**RAGForge** is an enterprise-grade, locally-run Retrieval-Augmented Generation (RAG) assistant engineered for complex Q&A over multiple PDF documents. By combining **Dense Semantic Search (FAISS)** and **Sparse Keyword Retrieval (BM25)** via **Reciprocal Rank Fusion (RRF)**, re-scoring candidates with a **Cross-Encoder Reranker**, and validating context using **Corrective RAG (CRAG)** principles, RAGForge eliminates hallucinations and delivers ultra-accurate responses with precise source citations.
+The deployed application uses `space_app.py` and the current v2 and rag packages. The original Streamlit entry point and the historical hf_deploy snapshot lack the hosted access controls. Do not publish those entry points.
 
----
+## Local setup
 
-## 🔥 Key Features
+Use Python 3.11 and Git. In PowerShell run
 
-- 📄 **Multi-Document Ingestion**: Upload, chunk, and index multiple PDF files simultaneously.
-- 🔀 **Hybrid Retrieval Engine**: Fuses dense vector embeddings (`all-MiniLM-L6-v2`) with sparse keyword matching (`BM25`) using **Reciprocal Rank Fusion (RRF)**.
-- 🎯 **Cross-Encoder Reranking**: Re-evaluates top RRF candidates using `cross-encoder/ms-marco-MiniLM-L-6-v2` for precise relevance ordering.
-- 🛠️ **Corrective RAG (CRAG)**: LLM-based Document Grader evaluates context relevance, triggers query rewrites when context quality is low, or falls back gracefully.
-- ⚖️ **Double Round-Robin Diversity Filter**: Ensures balanced representation across multiple documents for comparison queries, preventing "lost-in-the-middle" context bias.
-- 💬 **Conversational Memory & Intent Routing**: Remembers interaction history and routes follow-up questions intelligently without redundant retrieval calls.
-- 🔍 **Interactive Retrieval Inspector**: Streamlit debug dashboard displaying retrieved text chunks, similarity/rerank scores, intent routing paths, and CRAG grades.
-- 📊 **RAGAS Benchmark Evaluation**: Embedded evaluation pipeline measuring **Faithfulness**, **Answer Relevancy**, **Context Precision**, and **Context Recall**.
-
----
-
-## 🏗 System Architecture
-
-The following diagram illustrates the complete end-to-end processing pipeline in RAGForge:
-
-```mermaid
-graph TD
-    subgraph Ingestion["1. Document Ingestion"]
-        A[User PDF Documents] -->|PyPDFLoader| B[Text Chunks]
-        B -->|all-MiniLM-L6-v2| C[(FAISS Vector Store)]
-        B -->|rank_bm25| D[(BM25 Sparse Index)]
-    end
-
-    subgraph Retrieval["2. Hybrid Retrieval & Ranking"]
-        E[User Input Query] --> F{Intent Router}
-        F -->|Follow-up Chat| O[Llama-3.3-70b Engine]
-        F -->|New Search Query| H[Hybrid Retrieval Engine]
-        
-        H -->|Semantic Vector Search| C
-        H -->|Sparse Keyword Search| D
-        
-        C --> I(Reciprocal Rank Fusion - RRF)
-        D --> I
-        
-        I --> J{Multi-Doc Comparison?}
-        J -- Yes --> K[Pre-Rerank Round Robin]
-        J -- No --> L[Top N Candidates]
-        
-        K --> M(Cross-Encoder Reranker)
-        L --> M
-    end
-
-    subgraph CorrectiveRAG["3. CRAG & Verification"]
-        M --> N[CRAG Document Grader]
-        N --> P{Context Quality Grade}
-        
-        P -- High Quality --> O
-        P -- Low Quality --> Q[Query Rewriter & Retry]
-        Q --> H
-    end
-
-    subgraph Generation["4. Answer Generation & Citation"]
-        O --> V[Answer Verifier & Guardrail]
-        V --> R[Streamed Markdown Response + Source Citations]
-    end
+```powershell
+git clone https://github.com/roylaxmikanta/RAGForge-Corrective-Hybrid-Intelligence-for-Document-Q-A.git
+Set-Location RAGForge-Corrective-Hybrid-Intelligence-for-Document-Q-A
+py -3.11 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe -c "from rag.embeddings import get_embeddings; from rag.reranker import get_reranker; get_embeddings(); get_reranker()"
 ```
 
----
+The last command caches the embedding and reranking models. Register a [Hugging Face OAuth app](https://huggingface.co/docs/hub/oauth) with openid, profile and email scopes and the exact callback URL http://127.0.0.1:8000/auth/callback. Set OAUTH_CLIENT_ID and, if issued, OAUTH_CLIENT_SECRET in a local .env file. Set RAGFORGE_LOCAL_MODEL=Qwen/Qwen2.5-0.5B-Instruct for local inference. Omitting that setting selects the optional Groq backend, which requires your own API key and may incur charges.
 
-## 🛠 Tech Stack
-
-| Domain | Technology / Library | Description |
-| :--- | :--- | :--- |
-| **Frontend UI** | [Streamlit](https://streamlit.io/) | Interactive web user interface with debug panels |
-| **LLM Engine** | [Groq API](https://groq.com/) | `openai/gpt-oss-20b` inference |
-| **Embeddings** | [HuggingFace](https://huggingface.co/) | `sentence-transformers/all-MiniLM-L6-v2` |
-| **Reranker** | [Cross-Encoder](https://huggingface.co/cross-encoder) | `cross-encoder/ms-marco-MiniLM-L-6-v2` |
-| **Vector DB** | [FAISS](https://github.com/facebookresearch/faiss) | Dense similarity index (`faiss-cpu`) |
-| **Keyword DB** | [rank_bm25](https://pypi.org/project/rank-bm25/) | BM25 Okapi sparse keyword search index |
-| **Orchestration** | [LangChain](https://www.langchain.com/) | `PyPDFLoader`, `RecursiveCharacterTextSplitter` |
-| **Evaluation** | [RAGAS](https://github.com/explodinggradients/ragas) | Faithfulness, Relevancy, Precision, Recall benchmarks |
-
----
-
-## 📂 Project Directory Structure
-
-```text
-RAGForge-Corrective-Hybrid-Intelligence-for-Document-Q-A/
-├── app.py                  # Main Streamlit UI dashboard and event loop
-├── config.py               # Central configuration (models, thresholds, chunk size)
-├── evaluate.py             # RAGAS evaluation runner script
-├── requirements.txt        # Python dependency requirements
-├── README.md               # Project documentation
-└── rag/                    # Modular RAG Architecture Package
-    ├── __init__.py         # Package initializer
-    ├── loader.py           # Document loading and text chunking logic
-    ├── embeddings.py       # SentenceTransformers embedding factory
-    ├── vector_store.py     # FAISS vector store manager
-    ├── bm25.py             # Sparse BM25 retrieval index engine
-    ├── retriever.py        # Hybrid RRF search & Round-Robin ranker
-    ├── reranker.py         # Cross-Encoder reranking module
-    ├── document_grader.py  # CRAG context evaluator & query rewriter
-    ├── confidence.py       # Context confidence scoring engine
-    ├── answer_verifier.py  # LLM answer verification & hallucination check
-    ├── llm.py              # Groq LLM initialization
-    └── chain.py            # Main processing chain pipeline
+```powershell
+.\.venv\Scripts\python.exe -m uvicorn v2.main:app --host 127.0.0.1 --port 8000 --no-access-log --no-proxy-headers
 ```
 
----
+Open http://127.0.0.1:8000/ in your browser. Preserve the ignored .ragforge/accounts directory including local.key. Use one worker. The optional Windows ngrok launchers also require pre-cached models, a dedicated ngrok Free development domain, and matching OAuth callback URLs for port 18746 and the public host. Run Set-RAGForge-Account.cmd to configure the dedicated tunnel. Use Stop-RAGForge.cmd to close it. The hosted Space is independent of these launchers.
 
-## 🚀 Quick Start Guide
+## Space maintenance
 
-### Prerequisites
-- **Python 3.10+** installed
-- **Groq API Key** (Get one at [console.groq.com](https://console.groq.com/))
+The deployment uses a Gradio ZeroGPU Space, the metadata in deploy/space.md and one private read-write bucket mounted at /data. Set RAGFORGE_DATA_DIR=/data and RAGFORGE_LOCAL_MODEL=Qwen/Qwen2.5-0.5B-Instruct as Space variables. Set RAGFORGE_DATA_KEY once as a Space secret using a Fernet key. Changing or losing it makes existing records unreadable. Keep the Space's OAuth configuration enabled.
 
-### 1. Clone & Navigate
-```bash
-git clone https://github.com/your-username/RAGForge.git
-cd RAGForge-Corrective-Hybrid-Intelligence-for-Document-Q-A
+After testing, an authenticated maintainer with huggingface_hub 2.3 or later can publish the runtime from the repository root with `python deploy/space.py kantalaxmiroy/ragforge`. The publisher checks the hardware and bucket privacy and uploads source files only. Public access to the Space must never make the bucket public.
+
+## Verification
+
+From the repository root run the unit tests, then start the isolated loopback test server in one terminal. This server simulates the identity provider on a temporary store. It is excluded from the deployment. Never expose it to a network.
+
+```powershell
+.\.venv\Scripts\python.exe -m unittest discover -s tests -v
+$env:PYTHONPATH = "."
+$env:RAGFORGE_LOCAL_MODEL = "Qwen/Qwen2.5-0.5B-Instruct"
+.\.venv\Scripts\python.exe -c "from rag.llm import get_llm; get_llm()"
+.\.venv\Scripts\python.exe tests/local_server.py
 ```
 
-### 2. Create Virtual Environment
-```bash
-# On Linux/macOS
-python3 -m venv venv
-source venv/bin/activate
+In a second terminal run
 
-# On Windows
-python -m venv venv
-.\venv\Scripts\activate
+```powershell
+.\.venv\Scripts\python.exe -m pip install playwright
+.\.venv\Scripts\python.exe -m playwright install chromium
+.\.venv\Scripts\python.exe tests/verify_api.py http://127.0.0.1:18751/
+.\.venv\Scripts\python.exe tests/verify_browser.py http://127.0.0.1:18751/
+.\.venv\Scripts\python.exe tests/verify_api.py https://kantalaxmiroy-ragforge.hf.space/
 ```
 
-### 3. Install Dependencies
-```bash
-pip install --upgrade pip
-pip install -r requirements.txt
-```
+The public smoke test checks the sign-in requirement and requested scopes. It never asks for real user credentials.
 
-### 4. Configure Environment Variables
-Create a `.env` file in the root directory:
-```env
-GROQ_API_KEY=your_groq_api_key_here
-```
-
-### 5. Launch Application
-```bash
-streamlit run app.py
-```
-Open your browser to `http://localhost:8501`.
-
----
-
-## ⚙️ Configuration Reference
-
-All core hyperparameters and model selections are centralized in [`config.py`](file:///c:/LKANTA/ALL_PROJECTS/RAGForge-Corrective-Hybrid-Intelligence-for-Document-Q-A/config.py):
-
-| Parameter | Default Value | Description |
-| :--- | :--- | :--- |
-| `EMBEDDING_MODEL` | `"all-MiniLM-L6-v2"` | HuggingFace embedding model for vector search |
-| `GROQ_LLM_MODEL` | `"openai/gpt-oss-20b"` | Groq LLM engine for generation & grading |
-| `RERANKER_MODEL` | `"cross-encoder/ms-marco-MiniLM-L-6-v2"` | Cross-Encoder model for context reranking |
-| `CHUNK_SIZE` | `1000` | Character size per text chunk |
-| `CHUNK_OVERLAP` | `200` | Overlap character count between adjacent chunks |
-| `BM25_K` | `10` | Top candidates retrieved from dense and sparse search |
-| `RRF_K` | `60` | Reciprocal Rank Fusion rank constant |
-| `TOP_K` | `5` | Final chunk count supplied to LLM context window |
-| `FALLBACK_THRESHOLD` | `40.0` | Minimum context confidence percentage required |
-| `MEMORY_WINDOW` | `5` | Number of previous chat turns kept in memory |
-
----
-
-## 📊 Evaluation Suite (RAGAS)
-
-RAGForge includes a dedicated evaluation framework built with **RAGAS** ([`evaluate.py`](file:///c:/LKANTA/ALL_PROJECTS/RAGForge-Corrective-Hybrid-Intelligence-for-Document-Q-A/evaluate.py)) to evaluate retrieval and response quality objectively.
-
-### Metrics Evaluated
-1. **Faithfulness**: Measures if the answer is grounded solely in the retrieved context.
-2. **Answer Relevancy**: Assesses how directly the answer addresses the user's question.
-3. **Context Precision**: Evaluates whether relevant chunks are ranked higher.
-4. **Context Recall**: Checks if all necessary ground-truth information was retrieved.
-
-### Running Evaluation
-```bash
-python evaluate.py
-```
-
----
-
-## 🔮 Future Roadmap
-
-- [ ] **Agentic Multi-Step Reasoning**: Integrate ReAct agent loops for complex multi-hop inference.
-- [ ] **Expanded Document Support**: Support `.docx`, `.pptx`, `.txt`, and `.md` ingestion.
-- [ ] **Persistent Vector Storage**: Save/load FAISS indexes to disk to prevent re-indexing large PDFs across sessions.
-- [ ] **Custom System Prompts**: UI controls to toggle response tone (academic, concise, detailed).
-
----
-
-## 👤 Author
-
-**Laxmikanta Roy**
+[MIT license](LICENSE) · Laxmikanta Roy
